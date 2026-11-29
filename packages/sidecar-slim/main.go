@@ -2893,9 +2893,9 @@ func (s *shim) startProxyAdd(srv *tsnet.Server, lc *local.Client, data proxyAddD
 		// WebSocket upgrades bypass ReverseProxy via hijack — only for URL
 		// targets (an upgrade against a static dir just gets the file 404s).
 		if route.target != nil && isProxyWebSocketRequest(r) {
-			if entry.funnel {
-				r.Header.Set("Connection", "Upgrade")
-			}
+			// The upgrade's own option alone, as ReverseProxy forwards it, so
+			// the headers set above reach the app through any further proxy.
+			r.Header.Set("Connection", "Upgrade")
 			route.rewriteRequest(r)
 			// The route's headers ride this path's own 502 and 500; a hijacked
 			// upgrade is a byte relay, and its 101 is the backend's own.

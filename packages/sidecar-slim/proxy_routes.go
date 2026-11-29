@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
+	"net/textproto"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -239,18 +240,72 @@ func (s *shim) bindRoute(r *boundRoute, data proxyAddData, rt proxyRouteData) *p
 	withResponseHeaders(proxy, r.headers)
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.handler, r.target, r.rewriteRequest = proxy, u, proxy.Director
+	// ReverseProxy removes forwarding and hop-by-hop headers before Rewrite.
+	// Set the engine's trusted headers only after that removal.
+	proxy.Director = nil
 	if data.Funnel {
-		// ReverseProxy removes forwarding and hop-by-hop headers before
-		// Rewrite. Restore trusted metadata only after that removal.
-		proxy.Director = nil
 		proxy.Rewrite = func(req *httputil.ProxyRequest) {
 			r.rewriteRequest(req.Out)
 			visitor := req.In.Context().Value(funnelAddrKey{}).(netip.Addr)
 			setFunnelHeaders(req.Out.Header, visitor)
 		}
+	} else {
+		proxy.Rewrite = func(req *httputil.ProxyRequest) {
+			// Rewrite re-encodes a query that does not parse; a tailnet
+			// serve passes it on as the caller sent it.
+			req.Out.URL.RawQuery = req.In.URL.RawQuery
+			r.rewriteRequest(req.Out)
+			forwardAsDirector(req)
+			restoreEngineHeaders(req)
+		}
 	}
 	r.transport = proxy.Transport.(*http.Transport)
 	return nil
+}
+
+// forwardAsDirector gives a tailnet backend the forwarding headers it had
+// from the Director-mode proxy, which Rewrite deletes first: the caller's
+// Forwarded and X-Forwarded-Host as sent, and its X-Forwarded-For with the
+// peer's address appended. One that the caller's Connection header names
+// stays dropped, as hop-by-hop removal dropped it then.
+func forwardAsDirector(req *httputil.ProxyRequest) {
+	for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host"} {
+		if values := req.In.Header[name]; len(values) > 0 && !connectionNames(req.In.Header, name) {
+			req.Out.Header[name] = slices.Clone(values)
+		}
+	}
+	if peer, _, err := net.SplitHostPort(req.In.RemoteAddr); err == nil {
+		if prior := req.Out.Header["X-Forwarded-For"]; len(prior) > 0 {
+			peer = strings.Join(prior, ", ") + ", " + peer
+		}
+		req.Out.Header.Set("X-Forwarded-For", peer)
+	}
+}
+
+// connectionNames reports whether h's Connection header lists name, read the
+// way ReverseProxy's hop-by-hop removal reads it.
+func connectionNames(h http.Header, name string) bool {
+	for _, v := range h["Connection"] {
+		for option := range strings.SplitSeq(v, ",") {
+			if http.CanonicalHeaderKey(textproto.TrimString(option)) == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// restoreEngineHeaders copies the tailnet handler's own headers to the
+// outbound request. The handler strips every caller-sent Tailscale-* header
+// before it sets its own (sanitizeTailscaleHeaders), so the inbound request's
+// Tailscale-* headers and X-Forwarded-Proto are the engine's alone.
+func restoreEngineHeaders(req *httputil.ProxyRequest) {
+	for name, values := range req.In.Header {
+		if strings.HasPrefix(name, tailscaleHeaderPrefix) {
+			req.Out.Header[name] = slices.Clone(values)
+		}
+	}
+	req.Out.Header.Set("X-Forwarded-Proto", req.In.Header.Get("X-Forwarded-Proto"))
 }
 
 // Dispatch processes updates in wire order. An update always supplies routes,
