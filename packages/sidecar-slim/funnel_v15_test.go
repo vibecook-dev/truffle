@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/nodecap"
+	"tailscale.com/tsnet"
 )
 
 func TestFunnelSharedVectors(t *testing.T) {
@@ -62,7 +64,12 @@ func TestFunnelStatusAndRefusals(t *testing.T) {
 		{"no grant", []string{"node.ts.net"}, []nodecap.Cap{nodecap.HTTPS, ports}, feature, nil, "needsGrant", "FUNNEL_NOT_GRANTED"},
 		{"ready", []string{"node.ts.net"}, []nodecap.Cap{nodecap.HTTPS, nodecap.Funnel, ports}, nil, nil, "ready", ""},
 		{"no port", []string{"node.ts.net"}, []nodecap.Cap{nodecap.HTTPS, nodecap.Funnel}, nil, nil, "unavailable", "FUNNEL_PORT_NOT_ALLOWED"},
-		{"unsupported control", nil, nil, nil, errors.New("no feature endpoint"), "unavailable", "FUNNEL_UNAVAILABLE"},
+		// A failed question to control keeps what the node's own status says
+		// it lacks; only the enable link is missing.
+		{"unsupported control", nil, nil, nil, errors.New("no feature endpoint"), "needsHttps", "FUNNEL_HTTPS_OFF"},
+		{"HTTPS off, control unreachable", nil, []nodecap.Cap{nodecap.Funnel, ports}, nil, errors.New("control unreachable"), "needsHttps", "FUNNEL_HTTPS_OFF"},
+		{"no grant, control unreachable", []string{"node.ts.net"}, []nodecap.Cap{nodecap.HTTPS, ports}, nil, errors.New("control unreachable"), "needsGrant", "FUNNEL_NOT_GRANTED"},
+		{"control declines", []string{"node.ts.net"}, []nodecap.Cap{nodecap.HTTPS, ports}, &tailcfg.QueryFeatureResponse{Text: "Funnel is not offered on this tailnet"}, nil, "unavailable", "FUNNEL_UNAVAILABLE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caps := tailcfg.NodeCapMap{}
@@ -73,8 +80,15 @@ func TestFunnelStatusAndRefusals(t *testing.T) {
 			if st.State != tc.state {
 				t.Fatalf("status = %+v", st)
 			}
-			if tc.control != nil && (st.EnableURL != feature.URL || st.Text != feature.Text) {
+			if tc.control != nil && (st.EnableURL != tc.control.URL || st.Text != tc.control.Text) {
 				t.Fatal("lost control instructions")
+			}
+			if tc.err != nil && (st.EnableURL != "" || st.Text != "") {
+				t.Fatalf("a failed query invented instructions: %+v", st)
+			}
+			// The core reads a reason only on "unavailable" (RFC 033).
+			if st.State != "unavailable" && st.Reason != "" {
+				t.Fatalf("reason on %s: %+v", st.State, st)
 			}
 			if fail := st.allowPort(443); fail == nil && tc.code != "" || fail != nil && fail.code != tc.code {
 				t.Fatalf("port 443: %v", fail)
@@ -85,6 +99,218 @@ func TestFunnelStatusAndRefusals(t *testing.T) {
 				}
 			}
 		})
+	}
+	if st := classifyFunnel(nil, nil, errors.New("control unreachable")); st.State != "unavailable" || st.allowPort(443).code != "FUNNEL_UNAVAILABLE" {
+		t.Fatalf("without a node status: %+v", st)
+	}
+}
+
+// funnelTestCaps is a node with HTTPS and port 443 granted, and the Funnel
+// grant itself when granted.
+func funnelTestCaps(granted bool) tailcfg.NodeCapMap {
+	caps := tailcfg.NodeCapMap{nodecap.HTTPS: nil, nodecap.Cap("https://tailscale.com/cap/funnel-ports?ports=443"): nil}
+	if granted {
+		caps[nodecap.Funnel] = nil
+	}
+	return caps
+}
+
+// fakeRunningShim is a shim whose node is "running" against lc: a server the
+// handlers can see (never started) and lc as its cached LocalAPI client.
+func fakeRunningShim(lc *local.Client, events peerWatchEvents) *shim {
+	s := newTestShim()
+	s.writer = json.NewEncoder(events)
+	srv := &tsnet.Server{}
+	s.setServer(srv)
+	s.localAPIMu.Lock()
+	s.localAPIServer, s.localAPI = srv, lc
+	s.localAPIMu.Unlock()
+	return s
+}
+
+// A node nobody asks about Funnel never reads its Funnel status, never asks
+// control and reports no change, however often the bus says its self node
+// changed. The first funnel:status starts the watch: the answer, the
+// watch's baseline, and then a grant made after the answer reach the core.
+func TestFunnelIsQuietUntilAsked(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var asked atomic.Bool
+	var s *shim
+	// Every Funnel read follows the arm, the command's own read included.
+	armed := func() bool {
+		select {
+		case <-s.funnelArmed():
+			return true
+		default:
+			return false
+		}
+	}
+	var mu sync.Mutex
+	granted := false
+	notify := make(chan ipn.Notify)
+	watching := make(chan struct{}, 1)
+	mux := http.NewServeMux()
+	serveStatus(t, mux, func() ipnstate.Status {
+		if !asked.Load() || !armed() {
+			t.Error("Funnel status read before anyone asked")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return ipnstate.Status{BackendState: "Running", CertDomains: []string{"node.ts.net"}, Self: &ipnstate.PeerStatus{CapMap: funnelTestCaps(granted)}}
+	})
+	mux.HandleFunc("/localapi/v0/query-feature", func(w http.ResponseWriter, r *http.Request) {
+		if !asked.Load() || !armed() {
+			t.Error("asked control about Funnel before anyone asked")
+		}
+		json.NewEncoder(w).Encode(tailcfg.QueryFeatureResponse{URL: "https://example.test/enable", ShouldWait: true})
+	})
+	mux.HandleFunc("/localapi/v0/watch-ipn-bus", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		watching <- struct{}{}
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case n := <-notify:
+				if err := json.NewEncoder(w).Encode(n); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+			}
+		}
+	})
+	lc := fakeLocalAPIMux(t, mux)
+	events := make(peerWatchEvents, 32)
+	s = fakeRunningShim(lc, events)
+	defer s.cancel()
+	go s.monitorStateEvery(ctx, lc, "myhost", "", nil, time.Hour)
+
+	select {
+	case <-watching:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the monitor never watched the bus")
+	}
+	for range 3 {
+		notify <- ipn.Notify{SelfChange: &tailcfg.Node{}}
+	}
+	// The monitor ticks hourly and these notifications carry no state, so
+	// nothing at all may be written.
+	select {
+	case raw := <-events:
+		t.Fatalf("reported before anyone asked: %s", raw)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	asked.Store(true)
+	s.handleFunnelStatus(json.RawMessage(`{"requestId":"st-1"}`))
+	var answer, baseline funnelStatus
+	for answer.State == "" || baseline.State == "" {
+		ev := nextEvent(t, events, 5*time.Second)
+		switch ev.Event {
+		case "funnel:statusResult":
+			json.Unmarshal(ev.Data, &answer)
+		case "funnel:changed":
+			json.Unmarshal(ev.Data, &baseline)
+		default:
+			t.Fatalf("unexpected %s %s", ev.Event, ev.Data)
+		}
+	}
+	if answer.RequestID != "st-1" || answer.State != "needsGrant" || answer.EnableURL == "" || baseline.State != "needsGrant" {
+		t.Fatalf("answer %+v, baseline %+v", answer, baseline)
+	}
+
+	mu.Lock()
+	granted = true
+	mu.Unlock()
+	notify <- ipn.Notify{SelfChange: &tailcfg.Node{}}
+	ev := awaitEvent(t, events, "funnel:changed", 5*time.Second)
+	var changed funnelStatus
+	if err := json.Unmarshal(ev.Data, &changed); err != nil || changed.State != "ready" {
+		t.Fatalf("change after the answer: %s", ev.Data)
+	}
+	cancel() // before the server closes with the stream open
+}
+
+// A public serve on a node without a grant is refused as not granted even
+// when the question to control fails on the way.
+func TestPublicServeRefusalSurvivesAFailedControlQuery(t *testing.T) {
+	mux := http.NewServeMux()
+	serveStatus(t, mux, func() ipnstate.Status {
+		return ipnstate.Status{BackendState: "Running", CertDomains: []string{"node.ts.net"}, Self: &ipnstate.PeerStatus{CapMap: funnelTestCaps(false)}}
+	})
+	mux.HandleFunc("/localapi/v0/query-feature", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "control unreachable", http.StatusBadGateway)
+	})
+	events := make(peerWatchEvents, 8)
+	s := fakeRunningShim(fakeLocalAPIMux(t, mux), events)
+	defer s.cancel()
+	s.handleProxyAdd(json.RawMessage(`{"id":"public","name":"public","listenPort":443,"funnel":true,"targetHost":"localhost","targetPort":8080,"targetScheme":"http","requestId":"add-1"}`))
+	ev := awaitEvent(t, events, "proxy:error", 5*time.Second)
+	var refusal proxyErrorEventData
+	if err := json.Unmarshal(ev.Data, &refusal); err != nil || refusal.Code != "FUNNEL_NOT_GRANTED" || refusal.RequestID != "add-1" {
+		t.Fatalf("refusal: %s", ev.Data)
+	}
+	// The public add asked about Funnel: the app hears when the grant comes.
+	select {
+	case <-s.funnelArmed():
+	default:
+		t.Fatal("a public proxy:add left the Funnel watch unarmed")
+	}
+}
+
+// The watch touches LocalAPI only once armed. A kick that arrived before is
+// kept, not spent, and once armed becomes the baseline read and report. A
+// restarted lifecycle starts unarmed again.
+func TestFunnelWatchTouchesNothingUntilArmed(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	events := make(peerWatchEvents, 8)
+	s := newTestShim()
+	defer s.cancel()
+	s.writer = json.NewEncoder(events)
+	var armed atomic.Bool
+	lc := &local.Client{OmitAuth: true, Transport: testLocalTransport(func(r *http.Request) (*http.Response, error) {
+		if !armed.Load() {
+			t.Errorf("LocalAPI %s touched before arming", r.URL.Path)
+			return nil, errors.New("not armed")
+		}
+		b, _ := json.Marshal(ipnstate.Status{CertDomains: []string{"node.ts.net"}, Self: &ipnstate.PeerStatus{CapMap: funnelTestCaps(true)}})
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b)), Header: make(http.Header), Request: r}, nil
+	})}
+	kicks := make(chan struct{}, 1) // as monitorStateEvery makes it
+	done := make(chan struct{})
+	go func() { defer close(done); s.watchFunnelChanges(ctx, lc, s.funnelArmed(), kicks) }()
+	for range 3 {
+		select {
+		case kicks <- struct{}{}:
+		default:
+		}
+	}
+	select {
+	case raw := <-events:
+		t.Fatalf("reported before arming: %s", raw)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if len(kicks) != 1 {
+		t.Fatal("the waiting kick was spent before arming")
+	}
+	armed.Store(true)
+	s.armFunnel()
+	s.armFunnel() // a second ask changes nothing
+	if ev := awaitEvent(t, events, "funnel:changed", 5*time.Second); !strings.Contains(string(ev.Data), `"state":"ready"`) {
+		t.Fatalf("baseline %s", ev.Data)
+	}
+	stop()
+	<-done
+
+	s.handleStop()
+	s.armLifecycle(testToken(), 9000)
+	select {
+	case <-s.funnelArmed():
+		t.Fatal("a restarted node starts armed")
+	default:
 	}
 }
 
@@ -234,7 +460,8 @@ func TestFunnelChangesDeduplicated(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b)), Header: make(http.Header), Request: r}, nil
 	})}
 	done := make(chan struct{})
-	go func() { defer close(done); s.watchFunnelChanges(ctx, lc, kicks) }()
+	s.armFunnel()
+	go func() { defer close(done); s.watchFunnelChanges(ctx, lc, s.funnelArmed(), kicks) }()
 	kicks <- struct{}{}
 	<-polled
 	kicks <- struct{}{}

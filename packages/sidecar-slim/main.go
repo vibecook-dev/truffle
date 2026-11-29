@@ -724,8 +724,8 @@ type shim struct {
 	funnelMu        sync.Mutex // serializes tsnet ServeConfig edits
 	funnelRecovered bool
 	// serverMu guards server, dnsName, sessionToken, bridgePort, idleTimeout,
-	// controlURL, ctx, and cancel — all written from the dispatch loop
-	// (start/stop) and read from many spawned goroutines.
+	// controlURL, ctx, cancel, and funnelArm — all written from the dispatch
+	// loop (start/stop) and read from many spawned goroutines.
 	serverMu     sync.RWMutex
 	server       *tsnet.Server
 	dnsName      string // set when status becomes "running"
@@ -736,6 +736,7 @@ type shim struct {
 	apps         peerAppCache  // each peer's Hostinfo.App (v12); its own lock
 	ctx          context.Context
 	cancel       context.CancelFunc
+	funnelArm    chan struct{} // closed by armFunnel; a fresh one per lifecycle (v15)
 
 	// localAPIMu guards localAPIServer/localAPI, the cached OmitAuth LocalAPI
 	// client for the current server (localClientFor).
@@ -893,6 +894,8 @@ func (s *shim) armLifecycle(token []byte, bridgePort uint16) context.Context {
 	if s.ctx.Err() != nil {
 		s.ctx, s.cancel = context.WithCancel(context.Background())
 	}
+	// v15: every lifecycle starts quiet about Funnel until asked (armFunnel).
+	s.funnelArm = make(chan struct{})
 	return s.ctx
 }
 
@@ -2466,6 +2469,7 @@ func (s *shim) handleProxyAdd(raw json.RawMessage) {
 
 	s.startProxyAdd(srv, lc, data, func(tlsOn bool, addr string) (net.Listener, error) {
 		if data.Funnel {
+			s.armFunnel()
 			return s.listenFunnel(s.lifecycleCtx(), srv, lc, addr, data.ListenPort)
 		}
 		if tlsOn {
@@ -4036,7 +4040,7 @@ func (s *shim) monitorStateEvery(ctx context.Context, lc *local.Client, hostname
 	defer ticker.Stop()
 	kick := make(chan struct{}, 1)
 	funnelChanges := make(chan struct{}, 1)
-	go s.watchFunnelChanges(ctx, lc, funnelChanges)
+	go s.watchFunnelChanges(ctx, lc, s.funnelArmed(), funnelChanges)
 	go s.watchBackendChanges(ctx, lc, kick, funnelChanges)
 
 	lastState := "Running"

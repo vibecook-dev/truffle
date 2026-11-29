@@ -1163,6 +1163,12 @@ impl GoSidecar {
         .await
     }
 
+    /// The command channel itself, for a caller that must send without
+    /// awaiting (the provider's Funnel arm). Each item is one command line.
+    pub(crate) fn commands(&self) -> mpsc::Sender<String> {
+        self.stdin_tx.clone()
+    }
+
     /// Subscribe to sidecar internal events.
     pub fn subscribe(&self) -> broadcast::Receiver<SidecarInternalEvent> {
         self.event_tx.subscribe()
@@ -1402,6 +1408,83 @@ mod status_wire_tests {
         assert!(
             matches!(status,Some(SidecarInternalEvent::FunnelStatus(ref s)) if s.state==FunnelState::Unavailable("control declined".into()))
         );
+    }
+
+    /// A tolerant reader: a state this core does not know (a newer
+    /// sidecar's) reads as unavailable and names it, so neither a change nor
+    /// a status answer is dropped.
+    #[test]
+    fn funnel_wire_reads_an_unknown_state_as_unavailable() {
+        use crate::network::FunnelState;
+        let changed = map_line(
+            r#"{"event":"funnel:changed","data":{"state":"needsBilling","ports":[443],"text":"Upgrade the plan"}}"#,
+        );
+        match changed {
+            Some(SidecarInternalEvent::FunnelChanged(s)) => {
+                assert!(
+                    matches!(s.state, FunnelState::Unavailable(ref r) if r.contains("needsBilling")),
+                    "{s:?}"
+                );
+                assert_eq!(s.ports, vec![443]);
+                assert_eq!(s.text.as_deref(), Some("Upgrade the plan"));
+            }
+            other => panic!("a change with a new state was dropped: {other:?}"),
+        }
+        let status = map_line(
+            r#"{"event":"funnel:statusResult","data":{"state":"needsBilling","reason":"plan","ports":[],"requestId":"r"}}"#,
+        );
+        assert!(
+            matches!(status, Some(SidecarInternalEvent::FunnelStatus(ref s)) if matches!(s.state, FunnelState::Unavailable(ref r) if r.contains("needsBilling"))),
+            "{status:?}"
+        );
+    }
+
+    /// A reason is read only for `unavailable`; one on another state is
+    /// ignored rather than failing the whole status.
+    #[test]
+    fn funnel_wire_ignores_a_reason_on_a_state_without_one() {
+        use crate::network::FunnelState;
+        let status = map_line(
+            r#"{"event":"funnel:statusResult","data":{"state":"needsGrant","reason":"control unreachable","ports":[443],"requestId":"r"}}"#,
+        );
+        assert!(
+            matches!(status, Some(SidecarInternalEvent::FunnelStatus(ref s)) if s.state == FunnelState::NeedsGrant),
+            "{status:?}"
+        );
+    }
+
+    /// The status a core hands on (the Tauri plugin emits it as JSON) keeps
+    /// its shape: `state`, and `reason` only for `unavailable`.
+    #[test]
+    fn funnel_status_serializes_as_before() {
+        use crate::network::{FunnelState, FunnelStatus};
+        let status = |state| FunnelStatus {
+            state,
+            ports: vec![443],
+            enable_url: None,
+            text: None,
+        };
+        for (state, wire) in [
+            (
+                FunnelState::Ready,
+                serde_json::json!({"state":"ready","ports":[443]}),
+            ),
+            (
+                FunnelState::NeedsGrant,
+                serde_json::json!({"state":"needsGrant","ports":[443]}),
+            ),
+            (
+                FunnelState::Unavailable("no granted Funnel ports".into()),
+                serde_json::json!({"state":"unavailable","reason":"no granted Funnel ports","ports":[443]}),
+            ),
+        ] {
+            let status = status(state);
+            assert_eq!(serde_json::to_value(&status).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<FunnelStatus>(wire).unwrap(),
+                status
+            );
+        }
     }
 
     fn map_line(line: &str) -> Option<SidecarInternalEvent> {

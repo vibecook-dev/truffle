@@ -24,11 +24,21 @@ sidecar’s 8 MiB line limit before writing it.
 ## Public serving
 
 Protocol 15 adds `funnel:status` and `funnel:statusResult` correlated by
-`requestId`. The sidecar publishes `funnel:changed` when the status differs
-after a self-change on the IPN bus. The status carries a state, the granted
-ports, and any enable URL and instructions supplied by control. An unavailable
-state includes a reason. Subscribe before reading status to cover an approval
-that arrives during the read.
+`requestId`. A node reads no Funnel status and asks control nothing until
+asked: the first `funnel:status` or public `proxy:add` of a node's lifetime,
+from `tsnet:start` to its stop, starts a watch. The watch reports its first
+read as `funnel:changed`, then publishes `funnel:changed` when the status
+differs after a self-change on the IPN bus. A restarted node is quiet again.
+The status carries a state, the granted ports, and any enable URL and
+instructions supplied by control. Only an unavailable state includes a reason.
+A failed question to control keeps `needsHttps` or `needsGrant`, without a
+link. The core reads a state it does not know as unavailable.
+
+A subscription alone is enough, taken at any time: the core sends
+`funnel:status` for its subscribers once each sidecar runs, and the
+subscription then receives the watch's first read and every change after it.
+Subscribing before reading status still covers an approval that arrives during
+the read.
 
 `proxy:add` with `funnel: true` uses a Funnel-only TLS listener on 443, 8443 or
 10000. Private and public listeners can share a port using separate IDs.
