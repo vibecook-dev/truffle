@@ -39,8 +39,12 @@ Public visitors are anonymous. The engine strips incoming Tailscale identity
 headers, sets `Tailscale-Funnel-Request: ?1` and forwards the visitor address
 from the accepted Funnel connection as the sole `X-Forwarded-For` value.
 HTTP/2 and HTTP/1.1 are offered. Each public listener allows 256 connections
-and configures a 64 KiB header limit. Closing the listener revokes its public
-mark. The sidecar clears stale marks for its own node on startup.
+in all and at most 32 from one visitor (an IPv4 address or an IPv6 /64), and
+configures a 64 KiB header limit. A visitor's connection over its limit is
+closed before the TLS handshake, which a browser reports as a connection
+error, while the connections it already holds keep working. Closing the
+listener revokes its public mark. The sidecar clears stale marks for its own
+node on startup.
 
 The real-tailnet test exercises simultaneous public and private port 443,
 public DNS, TLS, HTTP/2, stream continuity, revocation and listener removal.

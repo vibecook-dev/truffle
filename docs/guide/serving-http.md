@@ -464,6 +464,10 @@ require TLS, loopback backends, and a granted
 port from 443, 8443 or 10000. Login allow lists and app-capability forwarding
 are available on private serves. Builds mounted under a path should use
 relative asset URLs. A newly public DNS name can take time to resolve.
+A public listener holds up to 256 connections, at most 32 from one visitor (an
+IPv4 address or an IPv6 /64). A visitor's connection over that limit is closed
+before the TLS handshake, which a browser reports as a connection error; the
+connections it already holds keep working.
 
 A GET or HEAD for a static directory’s bare mount (for example `/app?q=1`)
 returns a 308 redirect to `/app/?q=1`. Relative asset URLs then resolve inside

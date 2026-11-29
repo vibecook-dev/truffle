@@ -28,6 +28,9 @@ import (
 const funnelConnLimit = 256
 const funnelHeaderLimit = 64 << 10
 
+// The public connections one visitor may hold open, inside funnelConnLimit.
+const funnelVisitorConnLimit = 32
+
 var funnelPorts = []uint16{443, 8443, 10000}
 
 type funnelStatus struct {
@@ -236,17 +239,18 @@ func setFunnelHeaders(h http.Header, visitor netip.Addr) {
 
 // Limit raw connections below TLS. net/http must see *tls.Conn to handshake
 // and negotiate HTTP/2. Its ordinary Close and hijacked Close both return the
-// semaphore slot. Tailscale's ListenFunnel returns an unhandshaken TLS conn.
+// semaphore slot and the visitor's count, once. Tailscale's ListenFunnel
+// returns an unhandshaken TLS conn.
 type limitedFunnelConn struct {
 	net.Conn
 	visitor netip.Addr
 	once    sync.Once
-	slots   chan struct{}
+	ln      *funnelListener
 }
 
 func (c *limitedFunnelConn) Close() error {
 	err := c.Conn.Close()
-	c.once.Do(func() { <-c.slots })
+	c.once.Do(func() { c.ln.release(c.visitor) })
 	return err
 }
 
@@ -258,32 +262,97 @@ type funnelListener struct {
 	once     sync.Once
 	configMu *sync.Mutex
 	closeErr error
+
+	visitorMu sync.Mutex
+	visitors  map[netip.Prefix]int // open connections per funnelVisitorKey
+	refused   atomic.Uint64        // over funnelVisitorConnLimit
+	malformed atomic.Uint64        // not a Funnel connection with a visitor address
 }
 
+// Accept closes a connection that is malformed or over its visitor's limit
+// before any TLS work, counts it and goes on: an error would end
+// http.Server.Serve, and the door with it for every visitor. Only the
+// underlying listener's own errors are returned.
 func (l *funnelListener) Accept() (net.Conn, error) {
-	select {
-	case l.slots <- struct{}{}:
-	case <-l.done:
-		return nil, net.ErrClosed
+	var delay time.Duration
+	for {
+		select {
+		case l.slots <- struct{}{}:
+		case <-l.done:
+			return nil, net.ErrClosed
+		}
+		c, err := l.Listener.Accept()
+		if err != nil {
+			<-l.slots
+			return nil, err
+		}
+		var fc *ipn.FunnelConn
+		if tc, ok := c.(*tls.Conn); ok {
+			fc, _ = tc.NetConn().(*ipn.FunnelConn)
+		}
+		if fc == nil || !fc.Src.IsValid() {
+			<-l.slots
+			l.malformed.Add(1)
+			c.Close()
+			// Back off as net/http does after a temporary Accept error, so a
+			// listener that keeps returning such connections cannot spin.
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			select {
+			case <-time.After(delay):
+				continue
+			case <-l.done:
+				return nil, net.ErrClosed
+			}
+		}
+		visitor := fc.Src.Addr().Unmap()
+		if !l.admit(visitor) {
+			<-l.slots
+			l.refused.Add(1)
+			c.Close()
+			delay = 0
+			continue
+		}
+		return tls.Server(&limitedFunnelConn{Conn: fc, visitor: visitor, ln: l}, l.cfg), nil
 	}
-	c, err := l.Listener.Accept()
-	if err != nil {
-		<-l.slots
-		return nil, err
+}
+
+// funnelVisitorKey is what funnelVisitorConnLimit counts against: an IPv4
+// address, or an IPv6 address's /64, which one device or home holds whole.
+func funnelVisitorKey(visitor netip.Addr) netip.Prefix {
+	bits := 32
+	if visitor.Is6() {
+		bits = 64
 	}
-	tc, ok := c.(*tls.Conn)
-	if !ok {
-		c.Close()
-		<-l.slots
-		return nil, errors.New("Funnel listener returned a non-TLS connection")
+	key, _ := visitor.Prefix(bits)
+	return key
+}
+
+func (l *funnelListener) admit(visitor netip.Addr) bool {
+	key := funnelVisitorKey(visitor)
+	l.visitorMu.Lock()
+	defer l.visitorMu.Unlock()
+	if l.visitors[key] >= funnelVisitorConnLimit {
+		return false
 	}
-	fc, ok := tc.NetConn().(*ipn.FunnelConn)
-	if !ok || !fc.Src.IsValid() {
-		c.Close()
-		<-l.slots
-		return nil, errors.New("Funnel connection missing visitor address")
+	if l.visitors == nil {
+		l.visitors = make(map[netip.Prefix]int)
 	}
-	return tls.Server(&limitedFunnelConn{Conn: fc, visitor: fc.Src.Addr().Unmap(), slots: l.slots}, l.cfg), nil
+	l.visitors[key]++
+	return true
+}
+
+// release gives back the visitor's count before the slot, so an Accept
+// waiting on the slot sees it. A visitor's entry goes at zero.
+func (l *funnelListener) release(visitor netip.Addr) {
+	key := funnelVisitorKey(visitor)
+	l.visitorMu.Lock()
+	if l.visitors[key] > 1 {
+		l.visitors[key]--
+	} else {
+		delete(l.visitors, key)
+	}
+	l.visitorMu.Unlock()
+	<-l.slots
 }
 func (l *funnelListener) Close() error {
 	l.once.Do(func() { close(l.done); l.configMu.Lock(); defer l.configMu.Unlock(); l.closeErr = l.Listener.Close() })
@@ -324,6 +393,23 @@ func (s *shim) listenFunnel(ctx context.Context, srv *tsnet.Server, lc *local.Cl
 func (f *proxyAddFailure) Error() string { return f.message }
 
 type funnelErrorLog struct{ handshakes atomic.Uint64 }
+
+// closeCounts lists the nonzero counts for the one line a public listener
+// logs when it closes: an internet-facing listener must not fill the log.
+func (l *funnelErrorLog) closeCounts(ln net.Listener) string {
+	var counts []string
+	add := func(n uint64, what string) {
+		if n > 0 {
+			counts = append(counts, fmt.Sprintf("%d %s", n, what))
+		}
+	}
+	add(l.handshakes.Load(), "failed TLS handshakes")
+	if fl, ok := ln.(*funnelListener); ok {
+		add(fl.refused.Load(), "connections over the per-visitor limit")
+		add(fl.malformed.Load(), "malformed connections")
+	}
+	return strings.Join(counts, ", ")
+}
 
 func (l *funnelErrorLog) Write(p []byte) (int, error) {
 	if strings.HasPrefix(string(p), "http: TLS handshake error") {
