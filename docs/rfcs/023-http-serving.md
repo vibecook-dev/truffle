@@ -283,6 +283,14 @@ exactly, so old cores work against new sidecars):
   and `Tailscale-Node-Name` (MagicDNS FQDN, trailing dot stripped) are injected
   alongside the user trio — node identity is present even for callers with no
   user profile (tagged nodes), which the login gate structurally cannot see.
+  *Corrected 2026-11-29:* this now holds for every request that reaches a
+  backend over the WebSocket hijack path too, which bridges only after the
+  backend accepts the upgrade (below); earlier versions did not guarantee it
+  there. Nor did they guarantee that these headers, `Tailscale-App-Capabilities`
+  and `X-Forwarded-Proto` reached the backend on every proxied request. The
+  engine now sets them after the proxy's own hop-by-hop handling, and the
+  hijack path forwards `Connection: Upgrade` alone, so a caller can neither
+  forge nor remove them.
 - **Target validation (G2 fix)**: reject non-loopback `targetUrl`/`targetHost`
   unless `allowNonLoopback` — at *add* time, with a distinct error code
   (`TARGET_NOT_LOOPBACK`).
@@ -366,7 +374,9 @@ version (same pattern as RFC 021's `tls`/`idleTimeoutSecs`).
 2. **Identity is verified, headers are contractual**: WhoIs identity comes from the
    WireGuard tunnel, not from anything the client sent. The engine strips inbound
    `Tailscale-User-*` before injecting (spoof defense); the JS path reads
-   `socket.remotePeer`, which no client can forge.
+   `socket.remotePeer`, which no client can forge. A caller can neither forge
+   the engine's headers nor remove them, so a backend can trust their absence
+   as well as their values (§7, corrected 2026-11-29).
 3. **No LAN pivot by default**: targets loopback-only unless `allowNonLoopback`
    (mirrors `tailscale serve`); enforced at add time.
 4. **TLS is about browsers, not secrecy**: WireGuard already encrypts and

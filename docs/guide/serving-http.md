@@ -319,6 +319,11 @@ await h.close();
   caller's verified WhoIs identity; a non-match gets a bare 403. Absent = the
   whole tailnet. Set `allow` on a single route to override the config-level list
   for that prefix.
+- **Backends can trust the identity headers.** A proxied request carries the
+  caller's verified `Tailscale-User-Login`, `Tailscale-User-Name`,
+  `Tailscale-User-Profile-Pic`, `Tailscale-Node-Id` and `Tailscale-Node-Name`.
+  A caller can neither forge nor remove them, so a request without
+  `Tailscale-User-Login` comes from a caller with no verified login.
 
 ### Routes and static serving
 
@@ -454,7 +459,8 @@ const sharing = await mesh.serve({
 
 Public URLs take anonymous visitors. Backends receive the marker
 `Tailscale-Funnel-Request: ?1` and a verified visitor address in
-`X-Forwarded-For`. Public serves require TLS, loopback backends, and a granted
+`X-Forwarded-For`, which a visitor can neither forge nor remove. Public serves
+require TLS, loopback backends, and a granted
 port from 443, 8443 or 10000. Login allow lists and app-capability forwarding
 are available on private serves. Builds mounted under a path should use
 relative asset URLs. A newly public DNS name can take time to resolve.
