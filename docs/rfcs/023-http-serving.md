@@ -306,6 +306,12 @@ exactly, so old cores work against new sidecars):
   surfaced on `ServeHandle`/`NapiProxy.onEvent`.
 - WebSocket upgrade (existing hijack path) extended to per-route targets. Go's TLS
   listener + `net/http` give **h2 termination free** on the engine path.
+  *Amended 2026-11-29:* the hijack path bridges the two connections only after
+  the backend answers `101` with `Upgrade: websocket`. Until then it reads
+  nothing more from the caller and relays the backend's answer as sent; any
+  other answer reaches the caller as one complete response, and both
+  connections close. The backend has 10 s to answer, and the engine reads at
+  most 1 MiB of the answer before it bridges, a refusal included.
 - Static handler: `http.FileServer` behind the route mux with the §6.2 hardening.
 - **Behavioral tests (G7 fix)**: Go httptest-level tests for routing, header
   strip/inject, loopback gate, fallback; Rust wire-format tests for new fields.

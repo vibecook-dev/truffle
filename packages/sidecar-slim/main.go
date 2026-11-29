@@ -3070,6 +3070,14 @@ func (s *shim) handleProxyWebSocket(w http.ResponseWriter, r *http.Request, rout
 		return
 	}
 
+	// Bridge only once the backend accepts the upgrade. Until then the
+	// connection carries HTTP, and the engine reads the answer itself.
+	if !relayUpgradeAnswer(clientConn, targetConn, r, upgradeAnswerTimeout) {
+		targetConn.Close()
+		clientConn.Close()
+		return
+	}
+
 	// P2/P3: bidirectional copy, reaped only when idle in BOTH directions for
 	// idleDeadline (a one-way server push over a WebSocket is not idle). On EOF
 	// the write side is half-closed when supported rather than fully closed,
