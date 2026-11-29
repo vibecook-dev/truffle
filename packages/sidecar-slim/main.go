@@ -2850,6 +2850,7 @@ func (s *shim) startProxyAdd(srv *tsnet.Server, lc *local.Client, data proxyAddD
 			identity = s.proxyWhois(lc, r.RemoteAddr)
 		}
 		sanitizeTailscaleHeaders(r.Header)
+		sanitizeTailscaleHeaders(r.Trailer)
 
 		route, unmatchedHeaders := entry.match(r.URL.Path)
 		if route == nil {
@@ -2896,6 +2897,9 @@ func (s *shim) startProxyAdd(srv *tsnet.Server, lc *local.Client, data proxyAddD
 			// The upgrade's own option alone, as ReverseProxy forwards it, so
 			// the headers set above reach the app through any further proxy.
 			r.Header.Set("Connection", "Upgrade")
+			// The upgrade request goes out with no trailers: they would arrive
+			// after its body, past the strip above.
+			r.Trailer = nil
 			route.rewriteRequest(r)
 			// The route's headers ride this path's own 502 and 500; a hijacked
 			// upgrade is a byte relay, and its 101 is the backend's own.
@@ -3613,9 +3617,9 @@ func (s *shim) cachedWhoisErr(lc *local.Client, addr string) (peerIdentityData, 
 
 // ── RFC 023 engine v2: identity headers, allow-lists, routes, static ──────
 
-// Every inbound header in this namespace is stripped before our own values
-// are injected, so a caller can never smuggle a Tailscale-User-Login past a
-// backend that trusts the proxy (§9.2).
+// Every inbound header in this namespace, in any spelling, is stripped
+// before the engine sets its own, so a backend that trusts the proxy sees
+// only the engine's (§9.2).
 const tailscaleHeaderPrefix = "Tailscale-"
 
 // Identity headers injected for backends, matching Tailscale's own serve /
@@ -3640,10 +3644,20 @@ const identityCacheTTL = 60 * time.Second
 
 func sanitizeTailscaleHeaders(h http.Header) {
 	for name := range h {
-		if strings.HasPrefix(http.CanonicalHeaderKey(name), tailscaleHeaderPrefix) {
-			h.Del(name)
+		if inTailscaleHeaderNamespace(name) {
+			delete(h, name)
 		}
 	}
+}
+
+// inTailscaleHeaderNamespace reports whether name starts with
+// tailscaleHeaderPrefix in any case, with any "_" read as "-": some servers
+// map both spellings of a name to the same variable.
+func inTailscaleHeaderNamespace(name string) bool {
+	if len(name) < len(tailscaleHeaderPrefix) {
+		return false
+	}
+	return strings.EqualFold(strings.ReplaceAll(name[:len(tailscaleHeaderPrefix)], "_", "-"), tailscaleHeaderPrefix)
 }
 
 func injectIdentityHeaders(h http.Header, id peerIdentityData) {
