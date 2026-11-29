@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.31](https://github.com/vibecook-dev/truffle/compare/truffle-v0.7.30...truffle-v0.7.31) (2026-11-29)
+
+
+### Bug Fixes
+
+* **serve:** bound each visitor's share of a public listener and drop malformed connections ([#281](https://github.com/vibecook-dev/truffle/issues/281)) ([057abf1](https://github.com/vibecook-dev/truffle/commit/057abf17e1dc9b6771f9e8a6a3dc4df0d170aeaf))
+* **serve:** bridge a WebSocket only after the backend accepts the upgrade ([#277](https://github.com/vibecook-dev/truffle/issues/277)) ([0d7d468](https://github.com/vibecook-dev/truffle/commit/0d7d468d8ededc810a5bd830a8fc94211a6a56fa))
+* **serve:** keep the identity headers through hop-by-hop removal ([#278](https://github.com/vibecook-dev/truffle/issues/278)) ([ab72fa3](https://github.com/vibecook-dev/truffle/commit/ab72fa3c2ac2998200e7f9f06dce3395131ec1c5))
+* **serve:** strip identity header names in every spelling ([#280](https://github.com/vibecook-dev/truffle/issues/280)) ([ceb75d2](https://github.com/vibecook-dev/truffle/commit/ceb75d21762b8f5a6351e06b6d7b0b3d09c4fa8e))
+* **serve:** watch Funnel only when an app asks, and keep the node's real state ([#282](https://github.com/vibecook-dev/truffle/issues/282)) ([b6020b9](https://github.com/vibecook-dev/truffle/commit/b6020b9162207ca733c82b5e995d1050dc9ebbe5))
+
 ## [0.7.30](https://github.com/vibecook-dev/truffle/compare/truffle-v0.7.29...truffle-v0.7.30) (2026-11-27)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "@vibecook/truffle-native-darwin-x64",
-  "version": "0.7.30",
+  "version": "0.7.31",
   "cpu": [
     "x64"
   ],
