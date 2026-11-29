@@ -290,7 +290,9 @@ exactly, so old cores work against new sidecars):
   and `X-Forwarded-Proto` reached the backend on every proxied request. The
   engine now sets them after the proxy's own hop-by-hop handling, and the
   hijack path forwards `Connection: Upgrade` alone, so a caller can neither
-  forge nor remove them.
+  forge nor remove them. The strip matches the `Tailscale-*` namespace in
+  every spelling, `_` read as `-` and in any case, and applies to request
+  trailers as well; the hijack path forwards no request trailers.
 - **Target validation (G2 fix)**: reject non-loopback `targetUrl`/`targetHost`
   unless `allowNonLoopback` — at *add* time, with a distinct error code
   (`TARGET_NOT_LOOPBACK`).
@@ -372,9 +374,9 @@ version (same pattern as RFC 021's `tls`/`idleTimeoutSecs`).
    only by Tailscale ACLs — *not* scoped to `app_id` like the QUIC-ALPN or WS-hello
    paths (RFC 021 §9). For HTTP that is usually the point; the guide says it loudly.
 2. **Identity is verified, headers are contractual**: WhoIs identity comes from the
-   WireGuard tunnel, not from anything the client sent. The engine strips inbound
-   `Tailscale-User-*` before injecting (spoof defense); the JS path reads
-   `socket.remotePeer`, which no client can forge. A caller can neither forge
+   WireGuard tunnel, not from anything the client sent. The engine strips every
+   inbound `Tailscale-*` name, in every spelling, before injecting (spoof
+   defense); the JS path reads `socket.remotePeer`, which no client can forge. A caller can neither forge
    the engine's headers nor remove them, so a backend can trust their absence
    as well as their values (§7, corrected 2026-11-29).
 3. **No LAN pivot by default**: targets loopback-only unless `allowNonLoopback`
