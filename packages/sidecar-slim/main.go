@@ -2988,13 +2988,17 @@ func (s *shim) startProxyAdd(srv *tsnet.Server, lc *local.Client, data proxyAddD
 			IdleTimeout:       120 * time.Second,
 		}
 		if data.Funnel {
+			// The public door sets no ReadTimeout or WriteTimeout either, since
+			// event streams, WebSockets and long downloads must live: its
+			// connection counts bound it instead (funnelConnLimit in all,
+			// funnelVisitorConnLimit for one visitor).
 			httpSrv.ConnContext = funnelSource
 			httpSrv.MaxHeaderBytes = funnelHeaderLimit
 			logger := &funnelErrorLog{}
 			httpSrv.ErrorLog = log.New(logger, "", 0)
 			defer func() {
-				if count := logger.handshakes.Load(); count > 0 {
-					log.Printf("Funnel listener %s closed with %d failed TLS handshakes", data.ID, count)
+				if counts := logger.closeCounts(ln); counts != "" {
+					log.Printf("Funnel listener %s closed with %s", data.ID, counts)
 				}
 			}()
 		}
