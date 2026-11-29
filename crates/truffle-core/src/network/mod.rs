@@ -226,6 +226,8 @@ pub trait NetworkProvider: Send + Sync {
     }
 
     /// Read the local node’s Funnel access and its control-provided enable link.
+    /// When control cannot be asked for the link, the state still names what
+    /// the node lacks and the link is absent.
     fn funnel_status(
         &self,
     ) -> impl std::future::Future<Output = Result<FunnelStatus, NetworkError>> + Send {
@@ -235,7 +237,10 @@ pub trait NetworkProvider: Send + Sync {
             ))
         }
     }
-    /// Notifications when this node’s Funnel access changes.
+    /// Notifications when this node’s Funnel access changes. A receiver taken
+    /// at any time, before start included, hears every later change, and
+    /// holding one is enough for the provider to watch. The default, for a
+    /// provider without Funnel support, returns a closed channel.
     fn funnel_changes(&self) -> broadcast::Receiver<FunnelStatus> {
         broadcast::channel(1).1
     }
@@ -1207,13 +1212,35 @@ pub struct FunnelStatus {
 }
 
 /// Why this node can or cannot open a public listener.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Read tolerantly: a state this core does not know (one a newer sidecar
+/// adds) reads as [`Unavailable`](Self::Unavailable) naming it, and a
+/// `reason` is read only for `unavailable`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", content = "reason", rename_all = "camelCase")]
 pub enum FunnelState {
     Ready,
     NeedsHttps,
     NeedsGrant,
     Unavailable(String),
+}
+
+impl<'de> Deserialize<'de> for FunnelState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            state: String,
+            reason: Option<String>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(match wire.state.as_str() {
+            "ready" => Self::Ready,
+            "needsHttps" => Self::NeedsHttps,
+            "needsGrant" => Self::NeedsGrant,
+            "unavailable" => Self::Unavailable(wire.reason.unwrap_or_default()),
+            other => Self::Unavailable(format!("unknown Funnel state {other:?}")),
+        })
+    }
 }
 
 /// Full replacement for the mutable part of a running serve. An empty table

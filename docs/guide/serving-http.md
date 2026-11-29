@@ -444,8 +444,12 @@ truffle serve stop <id>     # stop one (id defaults to serve-<port>)
 Sidecar protocol 15 can open one public HTTPS listener alongside a private
 tailnet listener using the same port. Give the serves distinct IDs. Check the
 node's grant with `await mesh.funnel().status()`. The result includes its
-allowed ports and any approval link supplied by tailnet control.
-`mesh.funnel().subscribe(callback)` returns a closeable subscription.
+allowed ports and any approval link supplied by tailnet control. When control
+cannot be reached the state still says what the node lacks, without the link.
+`mesh.funnel().subscribe(callback)` returns a closeable subscription. Its first
+callback carries the current status, then one arrives per change. A node
+asks nothing about Funnel until a subscription, a status read or a public
+serve does.
 
 ```ts
 const sharing = await mesh.serve({

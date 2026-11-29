@@ -64,9 +64,9 @@ func classifyFunnel(st *ipnstate.Status, control *tailcfg.QueryFeatureResponse, 
 		result.State = "ready"
 		return result
 	}
-	if queryErr != nil {
-		result.State, result.Reason = "unavailable", queryErr.Error()
-	} else if control != nil {
+	// A failed question to control leaves the state the node's own status
+	// gives: what it lacks stays known, only the enable link is missing.
+	if queryErr == nil && control != nil {
 		result.EnableURL, result.Text = control.URL, control.Text
 		if !control.Complete && !control.ShouldWait && control.URL == "" && control.Text != "" {
 			result.State, result.Reason = "unavailable", control.Text
@@ -87,7 +87,37 @@ func readFunnelStatus(ctx context.Context, lc *local.Client) (funnelStatus, erro
 		return result, nil
 	}
 	feature, err := lc.QueryFeature(ctx, "funnel")
+	if err != nil {
+		log.Printf("Funnel: no enable instructions from control: %v", err)
+	}
 	return classifyFunnel(st, feature, err), nil
+}
+
+// funnelArmed is closed once this lifecycle has been asked about Funnel. The
+// Funnel watch waits on it, so a node whose app never asks reads no Funnel
+// status, never asks control and reports no change.
+func (s *shim) funnelArmed() <-chan struct{} {
+	s.serverMu.Lock()
+	defer s.serverMu.Unlock()
+	if s.funnelArm == nil {
+		s.funnelArm = make(chan struct{})
+	}
+	return s.funnelArm
+}
+
+// armFunnel starts this lifecycle's Funnel watch, once: a funnel:status or a
+// public proxy:add asked about Funnel.
+func (s *shim) armFunnel() {
+	s.serverMu.Lock()
+	defer s.serverMu.Unlock()
+	if s.funnelArm == nil {
+		s.funnelArm = make(chan struct{})
+	}
+	select {
+	case <-s.funnelArm:
+	default:
+		close(s.funnelArm)
+	}
 }
 
 func (s *shim) handleFunnelStatus(raw json.RawMessage) {
@@ -102,6 +132,9 @@ func (s *shim) handleFunnelStatus(raw json.RawMessage) {
 		s.sendErrorFor("FUNNEL_UNAVAILABLE", err.Error(), id)
 		return
 	}
+	// Arm before reading: the watch is on before this read, so a change after
+	// the answer reaches it, and it reports its first read and each change.
+	s.armFunnel()
 	lifecycle := s.lifecycleCtx()
 	go func() {
 		defer s.recoverPanic("funnel:status")
@@ -118,8 +151,15 @@ func (s *shim) handleFunnelStatus(raw json.RawMessage) {
 func (st funnelStatus) equal(other funnelStatus) bool {
 	return st.State == other.State && st.EnableURL == other.EnableURL && st.Text == other.Text && st.Reason == other.Reason && slices.Equal(st.Ports, other.Ports)
 }
-func (s *shim) watchFunnelChanges(ctx context.Context, lc *local.Client, changes <-chan struct{}) {
+func (s *shim) watchFunnelChanges(ctx context.Context, lc *local.Client, armed, changes <-chan struct{}) {
 	defer s.recoverPanic("funnel:changed")
+	// Quiet until armed. A kick sent meanwhile stays buffered (its sender
+	// never blocks) and, once armed, starts the first read: the baseline.
+	select {
+	case <-ctx.Done():
+		return
+	case <-armed:
+	}
 	var last funnelStatus
 	for {
 		select {

@@ -17,7 +17,7 @@ use super::bridge::{Bridge, BridgeCounters, BridgeStats, DIAL_TIMEOUT};
 use super::protocol::{
     command_type, EgressAddCommandData, EgressListCommandData, EgressProxyCommandData,
     EgressRemoveCommandData, LoopbackCommandData, PingResultEventData, ProxyAddCommandData,
-    ProxyInfoEventData, WhoisResultEventData,
+    ProxyInfoEventData, SidecarCommand, WhoisResultEventData,
 };
 use super::sidecar::{GoSidecar, ReplyGuard, SidecarConfig, SidecarInternalEvent};
 use crate::egress::{BoundEgress, EgressRoute, EgressRouteInfo, HttpProxyConfig, LoopbackConfig};
@@ -196,6 +196,8 @@ pub struct TailscaleProvider {
 #[derive(Clone)]
 pub(crate) struct StatusReporting {
     funnel: broadcast::Sender<crate::network::FunnelStatus>,
+    /// Who to ask about Funnel on behalf of `funnel`'s subscribers.
+    funnel_arm: Arc<std::sync::Mutex<FunnelArm>>,
     /// [`NetworkStatusEvent`] fan-out (`status_events()`).
     pub(crate) tx: broadcast::Sender<NetworkStatusEvent>,
     /// Set while the device waits for admin approval, so a start timeout
@@ -216,6 +218,7 @@ impl StatusReporting {
     pub(crate) fn new(tx: broadcast::Sender<NetworkStatusEvent>) -> Self {
         Self {
             funnel: broadcast::channel(32).0,
+            funnel_arm: Arc::default(),
             tx,
             needs_approval: Arc::default(),
             key_expiry: Arc::default(),
@@ -283,6 +286,90 @@ impl StatusReporting {
                 .send(NetworkStatusEvent::ControlServerKnown { control_server });
         }
     }
+
+    /// A Funnel subscriber. The running sidecar is asked about Funnel if it
+    /// has not been yet, so holding the receiver is enough.
+    fn subscribe_funnel(&self) -> broadcast::Receiver<crate::network::FunnelStatus> {
+        let subscriber = self.funnel.subscribe();
+        self.arm_funnel();
+        subscriber
+    }
+
+    /// A sidecar reported running on `commands`, its command channel. One
+    /// speaking protocol 15 is quiet about Funnel until asked, so it is asked
+    /// now when anyone already listens. Its running statuses repeat; only a
+    /// new sidecar starts unasked.
+    fn funnel_sidecar_running(&self, commands: Option<&mpsc::Sender<String>>, protocol: u32) {
+        let commands = commands.filter(|_| protocol >= 15);
+        {
+            let mut arm = self.funnel_arm.lock().unwrap_or_else(|p| p.into_inner());
+            let same = match (&arm.commands, commands) {
+                (Some(current), Some(new)) => current.same_channel(new),
+                _ => false,
+            };
+            if !same {
+                *arm = FunnelArm {
+                    commands: commands.cloned(),
+                    armed: false,
+                };
+            }
+        }
+        self.arm_funnel();
+    }
+
+    /// The sidecar is stopping: nothing is asked until the next one runs.
+    fn funnel_sidecar_stopped(&self) {
+        *self.funnel_arm.lock().unwrap_or_else(|p| p.into_inner()) = FunnelArm::default();
+    }
+
+    /// Ask the running sidecar about Funnel, once, while anyone listens: a
+    /// `funnel:status` whose answer nobody awaits. The sidecar's watch then
+    /// reports its baseline as `funnel:changed`, and each change after it.
+    /// Synchronous, so a subscriber outside a runtime arms it too.
+    fn arm_funnel(&self) {
+        if self.funnel.receiver_count() == 0 {
+            return;
+        }
+        let mut arm = self.funnel_arm.lock().unwrap_or_else(|p| p.into_inner());
+        if arm.armed {
+            return;
+        }
+        let Some(commands) = arm.commands.clone() else {
+            return;
+        };
+        let Ok(line) = serde_json::to_string(&SidecarCommand {
+            command: command_type::FUNNEL_STATUS,
+            data: Some(serde_json::json!({"requestId": uuid::Uuid::new_v4().to_string()})),
+        }) else {
+            return;
+        };
+        arm.armed = match commands.try_send(line) {
+            Ok(()) => true,
+            // A full queue drains: queue the line from the runtime.
+            Err(mpsc::error::TrySendError::Full(line)) => {
+                match tokio::runtime::Handle::try_current() {
+                    Ok(runtime) => {
+                        runtime.spawn(async move {
+                            let _ = commands.send(line).await;
+                        });
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        };
+    }
+}
+
+/// Whether the running sidecar has been asked about Funnel (see
+/// [`StatusReporting::arm_funnel`]).
+#[derive(Default)]
+struct FunnelArm {
+    /// The running sidecar's command channel, while it speaks protocol 15.
+    commands: Option<mpsc::Sender<String>>,
+    /// Whether that sidecar has been asked.
+    armed: bool,
 }
 
 /// The sidecar protocol whose running statuses carry the key expiry (and
@@ -647,6 +734,7 @@ impl TailscaleProvider {
         proxy_error_tx: broadcast::Sender<ProxyRuntimeError>,
         sidecar_protocol_version: Arc<std::sync::atomic::AtomicU32>,
         status: StatusReporting,
+        commands: Option<mpsc::Sender<String>>,
     ) {
         tokio::spawn(async move {
             let mut started_tx = started_tx;
@@ -757,6 +845,12 @@ impl TailscaleProvider {
                                 }
 
                                 *state.write().await = ProviderState::Running;
+                                // Protocol 15 is quiet about Funnel until
+                                // asked: ask for whoever already listens.
+                                status.funnel_sidecar_running(
+                                    commands.as_ref(),
+                                    protocol_version.unwrap_or(0),
+                                );
 
                                 // Signal start() that we're ready
                                 if let Some(tx) = started_tx.take() {
@@ -1354,6 +1448,7 @@ impl super::super::NetworkProvider for TailscaleProvider {
             self.proxy_error_tx.clone(),
             self.sidecar_protocol_version.clone(),
             self.status.clone(),
+            Some(sidecar.commands()),
         );
 
         // Send start command to sidecar
@@ -1445,6 +1540,7 @@ impl super::super::NetworkProvider for TailscaleProvider {
 
     async fn stop(&self) -> Result<(), NetworkError> {
         *self.state.write().await = ProviderState::Stopping;
+        self.status.funnel_sidecar_stopped();
 
         // Shut down sidecar
         if let Some(sidecar) = self.sidecar.lock().await.take() {
@@ -2017,11 +2113,12 @@ impl super::super::NetworkProvider for TailscaleProvider {
             other => Err(Self::unexpected_reply("funnel status", other)),
         }
     }
+    /// Always open, whatever the sidecar: a receiver may be taken before the
+    /// sidecar says which protocol it speaks, and one shared sender cannot
+    /// close for some subscribers only. A sidecar older than protocol 15
+    /// never reports a change, so its subscribers stay silent.
     fn funnel_changes(&self) -> broadcast::Receiver<crate::network::FunnelStatus> {
-        if self.sidecar_version() < 15 {
-            return broadcast::channel(1).1;
-        }
-        self.status.funnel.subscribe()
+        self.status.subscribe_funnel()
     }
 
     async fn proxy_update(
@@ -2885,6 +2982,38 @@ mod diagnostic_tests {
         assert!(command.request_id.is_none());
     }
 
+    /// A Funnel subscriber taken before the node starts, before the sidecar
+    /// has said which protocol it speaks, is live: it hears every later
+    /// change.
+    #[tokio::test]
+    async fn funnel_subscriber_before_start_hears_changes() {
+        use crate::network::{FunnelState, FunnelStatus};
+        let provider = TailscaleProvider::new(TailscaleConfig {
+            binary_path: "/nonexistent/sidecar".into(),
+            app_id: "test".into(),
+            device_id: "device".into(),
+            device_name: "test".into(),
+            hostname: "truffle-test-device".into(),
+            state_dir: "unused".into(),
+            auth_key: None,
+            ephemeral: Some(true),
+            tags: None,
+            idle_timeout_secs: None,
+            start_timeout: Some(crate::network::tailscale::DEFAULT_START_TIMEOUT),
+            login_allow: Vec::new(),
+            client_log_upload: true,
+        });
+        let mut early = provider.funnel_changes();
+        let granted = FunnelStatus {
+            state: FunnelState::Ready,
+            ports: vec![443],
+            enable_url: None,
+            text: None,
+        };
+        let _ = provider.status.funnel.send(granted.clone());
+        assert_eq!(early.try_recv().ok(), Some(granted));
+    }
+
     #[test]
     fn sidecar_pid_is_none_before_start() {
         let provider = TailscaleProvider::new(TailscaleConfig {
@@ -2972,6 +3101,8 @@ mod login_gate_tests {
         peers: Arc<RwLock<HashMap<String, NetworkPeer>>>,
         reporting: StatusReporting,
         health: Arc<RwLock<HealthInfo>>,
+        /// The command lines the processor sends its sidecar.
+        commands: mpsc::Receiver<String>,
     }
 
     /// Spawn the real event processor for `app_id` under `login_allow`.
@@ -2997,6 +3128,7 @@ mod login_gate_tests {
             ip: None,
             login_name: None,
         }));
+        let (commands_tx, commands) = mpsc::channel(8);
         TailscaleProvider::spawn_event_processor(
             sidecar_rx,
             peers.clone(),
@@ -3012,6 +3144,7 @@ mod login_gate_tests {
             proxy_error_tx,
             Arc::new(AtomicU32::new(LOGIN_NAME_PROTOCOL_VERSION)),
             reporting.clone(),
+            Some(commands_tx),
         );
         Harness {
             sidecar_tx,
@@ -3022,6 +3155,7 @@ mod login_gate_tests {
             peers,
             reporting,
             health,
+            commands,
         }
     }
 
@@ -3785,6 +3919,108 @@ mod login_gate_tests {
         );
         assert_eq!(*h.reporting.key_expiry.read().unwrap(), None);
         assert_eq!(*h.reporting.control_server.read().unwrap(), None);
+    }
+
+    /// How many times the sidecar was asked about Funnel since the last
+    /// call, settling first so an absent ask is an absence, not a race.
+    async fn funnel_asks(commands: &mut mpsc::Receiver<String>) -> usize {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let mut asks = 0;
+        while let Ok(line) = commands.try_recv() {
+            let command: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(command["command"], "funnel:status", "{line}");
+            assert!(
+                command["data"]["requestId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty()),
+                "{line}"
+            );
+            asks += 1;
+        }
+        asks
+    }
+
+    /// Protocol 15 is quiet about Funnel until asked. A subscriber taken
+    /// before the node runs is enough: the sidecar is asked once when it
+    /// reports running, not again on its repeated running statuses, and the
+    /// subscriber hears what the sidecar then reports.
+    #[tokio::test]
+    async fn a_funnel_subscriber_from_before_start_arms_the_sidecar_once() {
+        use crate::network::{FunnelState, FunnelStatus};
+        let mut h = harness("playground", Vec::new());
+        let mut early = h.reporting.subscribe_funnel();
+        assert_eq!(funnel_asks(&mut h.commands).await, 0, "nothing runs yet");
+        h.sidecar_tx.send(started_v10(None, 15)).unwrap();
+        h.sidecar_tx.send(started_v10(None, 15)).unwrap();
+        assert_eq!(funnel_asks(&mut h.commands).await, 1);
+
+        let baseline = FunnelStatus {
+            state: FunnelState::NeedsGrant,
+            ports: vec![443],
+            enable_url: None,
+            text: None,
+        };
+        h.sidecar_tx
+            .send(SidecarInternalEvent::FunnelChanged(baseline.clone()))
+            .unwrap();
+        let heard = tokio::time::timeout(Duration::from_secs(2), early.recv()).await;
+        assert_eq!(heard.unwrap().unwrap(), baseline);
+
+        // A later subscriber finds the sidecar asked already.
+        let _late = h.reporting.subscribe_funnel();
+        assert_eq!(funnel_asks(&mut h.commands).await, 0);
+    }
+
+    /// With nobody listening nothing is asked; the first subscriber on a
+    /// running node asks.
+    #[tokio::test]
+    async fn the_first_funnel_subscriber_on_a_running_node_arms_it() {
+        let mut h = harness("playground", Vec::new());
+        h.sidecar_tx.send(started_v10(None, 15)).unwrap();
+        assert_eq!(
+            funnel_asks(&mut h.commands).await,
+            0,
+            "a node nobody asked stays quiet"
+        );
+        let _subscriber = h.reporting.subscribe_funnel();
+        assert_eq!(funnel_asks(&mut h.commands).await, 1);
+    }
+
+    /// A sidecar older than protocol 15 knows no `funnel:status`: it is never
+    /// asked, and its subscribers stay open and silent.
+    #[tokio::test]
+    async fn an_older_sidecar_is_never_asked_and_its_funnel_subscribers_stay_open() {
+        let mut h = harness("playground", Vec::new());
+        let mut subscriber = h.reporting.subscribe_funnel();
+        h.sidecar_tx.send(started_v10(None, 14)).unwrap();
+        assert_eq!(funnel_asks(&mut h.commands).await, 0);
+        assert!(matches!(
+            subscriber.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    /// A sidecar started again under the same provider starts unasked: the
+    /// subscribers that outlived the old one have the new one asked, and
+    /// nothing is asked while none runs.
+    #[tokio::test]
+    async fn a_restarted_sidecar_is_asked_about_funnel_again() {
+        let mut h = harness("playground", Vec::new());
+        let _subscriber = h.reporting.subscribe_funnel();
+        h.sidecar_tx.send(started_v10(None, 15)).unwrap();
+        assert_eq!(funnel_asks(&mut h.commands).await, 1);
+
+        // `stop()`, then a subscriber while nothing runs.
+        h.reporting.funnel_sidecar_stopped();
+        let _another = h.reporting.subscribe_funnel();
+        assert_eq!(funnel_asks(&mut h.commands).await, 0, "no sidecar runs");
+
+        // The next sidecar's processor reports it running, repeatedly.
+        let (next_tx, mut next) = mpsc::channel(8);
+        h.reporting.funnel_sidecar_running(Some(&next_tx), 15);
+        h.reporting.funnel_sidecar_running(Some(&next_tx), 15);
+        assert_eq!(funnel_asks(&mut next).await, 1);
+        assert_eq!(funnel_asks(&mut h.commands).await, 0);
     }
 }
 
