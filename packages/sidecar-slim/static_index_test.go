@@ -321,3 +321,49 @@ func TestStaticIndexWellKnown(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticIndexUnsatisfiableSingleRanges(t *testing.T) {
+	dir, files, raw, _ := indexedFixture(t)
+	empty := staticEntry{Path: "empty.txt", Encoding: "identity", RawSHA256: staticSHA256(nil), StoredSHA256: staticSHA256(nil)}
+	writeIndexedFile(t, filepath.Join(dir, staticObjectDir, empty.StoredSHA256), nil)
+	h := indexedHandler(t, dir, writeIndexedManifest(t, dir, append(files, empty)), false)
+	for _, tc := range []struct {
+		path, spec string
+		size       int
+	}{
+		{"/", "bytes=-0", len(raw)}, {"/nested/", "bytes=-000", 6},
+		{"/empty.txt", "bytes=0-", 0}, {"/empty.txt", "bytes=3-5", 0}, {"/empty.txt", "bytes=-1", 0},
+	} {
+		t.Run(tc.path+tc.spec, func(t *testing.T) {
+			tag := indexedRequest(h, "GET", tc.path).Header().Get("ETag")
+			get := func(headers ...string) *httptest.ResponseRecorder {
+				return indexedRequest(h, "GET", tc.path, append([]string{"Range", tc.spec}, headers...)...)
+			}
+			for _, w := range []*httptest.ResponseRecorder{get(), get("If-Range", tag)} {
+				if w.Code != 416 || w.Header().Get("Content-Range") != "bytes */"+strconv.Itoa(tc.size) || w.Header().Get("ETag") != "" || w.Header().Get("Cache-Control") != "no-store" {
+					t.Errorf("expected unsatisfiable range, got %d %v", w.Code, w.Header())
+				}
+			}
+			for _, stale := range []string{"W/" + tag, "\"old\"", "Mon, 02 Jan 2090 15:04:05 GMT"} {
+				if w := get("If-Range", stale); w.Code != 200 || w.Body.Len() != tc.size || w.Header().Get("Content-Range") != "" {
+					t.Errorf("stale If-Range got %d %v", w.Code, w.Header())
+				}
+			}
+			if w := get("If-None-Match", "W/"+tag); w.Code != 304 || w.Header().Get("ETag") != tag || w.Header().Get("Content-Range") != "" {
+				t.Errorf("304 got %d %v", w.Code, w.Header())
+			}
+			if w := get("If-Match", "\"old\""); w.Code != 412 {
+				t.Errorf("412 got %d", w.Code)
+			}
+			if w := indexedRequest(h, "HEAD", tc.path, "Range", tc.spec); w.Code != 200 || w.Header().Get("Content-Length") != strconv.Itoa(tc.size) || w.Body.Len() != 0 {
+				t.Errorf("HEAD got %d %v", w.Code, w.Header())
+			}
+		})
+	}
+	if w := indexedRequest(h, "GET", "/", "Accept-Encoding", "br", "Range", "bytes=-0"); w.Code != 200 || w.Header().Get("Content-Encoding") != "br" {
+		t.Errorf("Brotli range got %d %v", w.Code, w.Header())
+	}
+	if w := indexedRequest(h, "GET", "/", "Range", "bytes=-1"); w.Code != 206 || !bytes.Equal(w.Body.Bytes(), raw[len(raw)-1:]) {
+		t.Errorf("valid suffix got %d %v", w.Code, w.Header())
+	}
+}

@@ -73,11 +73,22 @@ func selectStaticEncoding(header http.Header, canBrotli bool) (br, ok bool) {
 // the requested representation if a precondition failed.
 type staticResponse struct {
 	http.ResponseWriter
-	br bool
+	br          bool
+	singleRange bool
+	size        int
 }
 
 func (w staticResponse) WriteHeader(status int) {
 	h := w.Header()
+	// ServeContent can produce an empty 206 for bytes=-0, or an empty
+	// 200 when it ignores a range on a zero-length object. Correct only
+	// those zero-byte successes after it has evaluated all preconditions.
+	if w.singleRange && h.Get("Content-Length") == "0" &&
+		(status == http.StatusPartialContent || (status == http.StatusOK && w.size == 0)) {
+		status = http.StatusRequestedRangeNotSatisfiable
+		h.Set("Content-Range", "bytes */"+strconv.Itoa(w.size))
+		h.Del("Accept-Ranges")
+	}
 	if w.br {
 		h.Del("Accept-Ranges")
 	}
@@ -145,5 +156,12 @@ func (s *indexedSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r = r.Clone(r.Context())
 		r.Header.Del("Range")
 	}
-	http.ServeContent(staticResponse{w, br}, r, file.Path, time.Time{}, bytes.NewReader(data))
+	response := staticResponse{ResponseWriter: w, br: br, size: len(data)}
+	if spec, ok := strings.CutPrefix(r.Header.Get("Range"), "bytes="); ok && strings.Contains(spec, "-") && !strings.Contains(spec, ",") {
+		// With no modtime, only a matching strong tag permits If-Range.
+		// A stale validator still gets the complete 200, even if empty.
+		limit := r.Header.Get("If-Range")
+		response.singleRange = limit == "" || strings.TrimSpace(limit) == h.Get("ETag")
+	}
+	http.ServeContent(response, r, file.Path, time.Time{}, bytes.NewReader(data))
 }
