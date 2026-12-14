@@ -347,6 +347,19 @@ fn validate_table(
             }
             _ => {}
         }
+        if let Some(digest) = &route.static_index_sha256 {
+            if route.dir.is_none()
+                || digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(format!(
+                    "route {:?}: staticIndexSha256 requires a dir and a lowercase SHA-256",
+                    route.prefix
+                ));
+            }
+        }
         if route.fallback.is_some() && route.dir.is_none() {
             return Err(format!(
                 "route {:?}: fallback only applies to dir routes",
@@ -627,6 +640,7 @@ mod tests {
             target_url: Some("http://localhost:3000".into()),
             dir: None,
             fallback: None,
+            static_index_sha256: None,
             strip_prefix: false,
             allow: vec![],
             headers: vec![],
@@ -641,6 +655,7 @@ mod tests {
             target_url: None,
             dir: Some("/srv/public".into()),
             fallback: Some("/index.html".into()),
+            static_index_sha256: None,
             strip_prefix: false,
             allow: vec![],
             headers: vec![],
@@ -670,6 +685,7 @@ mod tests {
             target_url: None,
             dir: Some("/srv".into()),
             fallback: None,
+            static_index_sha256: None,
             strip_prefix: true,
             allow: vec![],
             headers: vec![],
@@ -776,12 +792,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn indexed_files_require_dir_and_digest() {
+        let mut route = dir_route("/");
+        let digest = "ab".repeat(32);
+        route.static_index_sha256 = Some(digest.clone());
+        assert!(validate_config(&base_config(vec![route.clone()])).is_ok());
+        let wire = serde_json::to_value(&route).unwrap();
+        assert_eq!(wire["staticIndexSha256"], digest);
+        assert_eq!(serde_json::from_value::<ProxyRoute>(wire).unwrap(), route);
+        for bad in [
+            "".to_owned(),
+            "a".repeat(63),
+            "AB".repeat(32),
+            "g".repeat(64),
+        ] {
+            route.static_index_sha256 = Some(bad);
+            assert!(validate_config(&base_config(vec![route.clone()])).is_err());
+        }
+        let mut url = url_route("/");
+        url.static_index_sha256 = Some(digest);
+        assert!(validate_config(&base_config(vec![url])).is_err());
+    }
+
     fn dir_route(prefix: &str) -> ProxyRoute {
         ProxyRoute {
             prefix: prefix.into(),
             target_url: None,
             dir: Some("/srv".into()),
             fallback: None,
+            static_index_sha256: None,
             strip_prefix: false,
             allow: vec![],
             headers: vec![],

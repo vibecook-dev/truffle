@@ -1133,6 +1133,7 @@ mod tests {
                     target_url: Some("http://localhost:8000".to_string()),
                     dir: None,
                     fallback: None,
+                    static_index_sha256: None,
                     strip_prefix: true,
                     allow: vec!["ops@corp.com".to_string()],
                     headers: vec![crate::network::ProxyHeader {
@@ -1145,6 +1146,7 @@ mod tests {
                     target_url: None,
                     dir: Some("/srv/public".to_string()),
                     fallback: Some("/index.html".to_string()),
+                    static_index_sha256: None,
                     strip_prefix: false,
                     allow: vec![],
                     headers: vec![],

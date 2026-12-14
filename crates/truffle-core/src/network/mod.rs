@@ -1292,6 +1292,10 @@ pub struct ProxyRoute {
     /// only meaningful with `dir`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
+    /// SHA-256 (64 lowercase hex digits) of a sealed static file index
+    /// relative to this route's directory. Protocol 16 or later is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_index_sha256: Option<String>,
     /// Strip the matched prefix before proxying (default false — D11;
     /// only meaningful with `target_url`).
     #[serde(default)]

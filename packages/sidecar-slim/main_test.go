@@ -474,8 +474,8 @@ func TestShouldWrapTLS(t *testing.T) {
 // Update this test AND provider.rs capability gates when bumping the version.
 // Login gating still requires v5; authenticated UDP still requires v6.
 func TestStatusEventAdvertisesProtocolVersion(t *testing.T) {
-	if sidecarProtocolVersion != 15 {
-		t.Fatalf("sidecarProtocolVersion = %d, want 15 (Funnel status and public serves)", sidecarProtocolVersion)
+	if sidecarProtocolVersion != 16 {
+		t.Fatalf("sidecarProtocolVersion = %d, want 16 (sealed static indexes)", sidecarProtocolVersion)
 	}
 
 	var buf bytes.Buffer
