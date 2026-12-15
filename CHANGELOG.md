@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/vibecook-dev/truffle/compare/truffle-v0.7.31...truffle-v0.8.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **serve:** Rust ProxyRoute literals must include static_index_sha256 and vault_lease. Set both to None for ordinary routes. Existing serialized routes keep their behavior. Indexed files require sidecar protocol 16 or later and managed grants require protocol 17 or later on both add and update.
+
+### Features
+
+* **serve:** serve pinned Brotli releases and authorize managed vault routes ([#287](https://github.com/vibecook-dev/truffle/issues/287)) ([ec3c597](https://github.com/vibecook-dev/truffle/commit/ec3c59751dad360b382bfbcc311b9da13a884ddc))
+
 ## [0.7.31](https://github.com/vibecook-dev/truffle/compare/truffle-v0.7.30...truffle-v0.7.31) (2026-11-29)
 
 
