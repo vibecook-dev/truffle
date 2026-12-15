@@ -1,12 +1,12 @@
-# Sealed static releases (sidecar protocol 16)
+# Sealed static releases (sidecar protocols 16 and 17)
 
 Use this opt-in directory route for an immutable release with identity and Brotli files. The publishing host must verify the release and pin its index before handing it to Truffle. It must retain the release and its objects while the route or any draining request still references them.
 
 ## Upgrade and route configuration
 
-Upgrade both truffle-core and the sidecar. **Rust source migration** is required for `ProxyRoute` struct literals. Add `static_index_sha256: None` to keep ordinary directory or URL behavior. Existing serialized routes omit this field and keep their behavior.
+Upgrade both truffle-core and the sidecar. **Rust source migration** is required for `ProxyRoute` struct literals. Add both `static_index_sha256: None` and `vault_lease: None` to keep ordinary directory or URL behavior. Existing serialized routes that omit these fields keep their behavior.
 
-For an indexed directory set `static_index_sha256: Some(digest)`, using the lowercase SHA-256 of the **exact bytes** of `.vf-index.json`. The corresponding route JSON uses `staticIndexSha256`. Both add and update require sidecar protocol 16. Never retry a refused indexed mount as a plain directory or trust a digest supplied by site content. Existing headers, login checks and public-route restrictions apply. The caller must protect the integrity of the directory path and the binding between its pinned digest and the authorized release.
+For an indexed directory set `static_index_sha256: Some(digest)`, using the lowercase SHA-256 of the **exact bytes** of `.vf-index.json`. The corresponding route JSON uses `staticIndexSha256`. Both add and update require sidecar protocol 16 or later. Never retry a refused indexed mount as a plain directory or trust a digest supplied by site content. Existing headers, login checks and public-route restrictions apply. The caller must protect the integrity of the directory path and the binding between its pinned digest and the authorized release.
 
 A plain directory route never inspects an index. An indexed route never falls back to directory serving. Mount a private directory containing only the index and hidden objects. Keep the project, metadata, keys and backing repository elsewhere.
 
@@ -54,6 +54,6 @@ Run `go test -run '^TestStaticIndex' .` in this directory. Set `VF_STATIC_FIXTUR
 
 ## Managed vault routes
 
-Sidecar protocol 17 adds an optional asynchronous dependency on the owning daemon for directory and HTTP routes. A route carrying `vaultLease` requires v17 on both add and update. An older sidecar would ignore the field. The owner must replace the table with a new grant whenever its policy changes and withdraw grants before shutdown. The existing caller and public access checks still apply.
+Sidecar protocol 17 adds an optional asynchronous dependency on the owning daemon for directory and HTTP routes. A route carrying `vaultLease` (Rust `vault_lease: Some(grant)`) requires v17 on both add and update. An older sidecar would ignore the field. The owner must replace the table with a new grant whenever its policy changes and withdraw grants before shutdown. The existing caller and public access checks still apply.
 
 The value is `v1.<loopback port>.<Ed25519 public key hex>.<32-byte grant ID hex>`. After checking the caller, the sidecar sends the bytes `VFL1` followed by the grant ID and a new 32-byte cryptographic nonce to IPv4 loopback. The daemon signs the complete 68-byte frame only while the grant and vault are current. At most 128 challenges run concurrently, each with a 1.5 second deadline. Invalid, unavailable and overloaded grants return an uncached 503. Upgrades are unsupported on these routes. Writes and flushes recheck after one second and a failed recheck aborts further delivery. Already buffered bytes cannot be recalled. The lease binds the live route table to its owner. It does not verify the file contents or replace the pinned index.

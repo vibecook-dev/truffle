@@ -1,9 +1,5 @@
 # Changelog
 
-## Unreleased
-
-* **Breaking Rust API change** — Add `static_index_sha256: None` to existing `ProxyRoute` struct literals. Serialized routes without this field retain directory behavior. Protocol 16 adds optional [sealed directory serving](packages/sidecar-slim/STATIC_INDEX.md) with negotiated Brotli, identity responses and per-file validators.
-
 ## [0.7.31](https://github.com/vibecook-dev/truffle/compare/truffle-v0.7.30...truffle-v0.7.31) (2026-11-29)
 
 
