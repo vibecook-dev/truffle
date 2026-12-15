@@ -51,3 +51,9 @@ The sidecar checks the pinned index when binding a route. Each request opens a n
 Over TLS the sidecar can serve `br` directly when explicitly accepted. Otherwise it serves identity if allowed or returns 406. It varies responses by `Accept-Encoding` and generates a strong ETag per response representation and serving policy. A matching identity GET can use byte ranges. HEAD and selected Brotli responses ignore ranges. Public responses use `no-store` and private responses require revalidation.
 
 Run `go test -run '^TestStaticIndex' .` in this directory. Set `VF_STATIC_FIXTURE` to a publisher-generated release directory to exercise its files over loopback TLS. The fixture must include `index.html` and at least one entry of each encoding.
+
+## Managed vault routes
+
+Sidecar protocol 17 adds an optional asynchronous dependency on the owning daemon for directory and HTTP routes. A route carrying `vaultLease` requires v17 on both add and update. An older sidecar would ignore the field. The owner must replace the table with a new grant whenever its policy changes and withdraw grants before shutdown. The existing caller and public access checks still apply.
+
+The value is `v1.<loopback port>.<Ed25519 public key hex>.<32-byte grant ID hex>`. After checking the caller, the sidecar sends the bytes `VFL1` followed by the grant ID and a new 32-byte cryptographic nonce to IPv4 loopback. The daemon signs the complete 68-byte frame only while the grant and vault are current. At most 128 challenges run concurrently, each with a 1.5 second deadline. Invalid, unavailable and overloaded grants return an uncached 503. Upgrades are unsupported on these routes. Writes and flushes recheck after one second and a failed recheck aborts further delivery. Already buffered bytes cannot be recalled. The lease binds the live route table to its owner. It does not verify the file contents or replace the pinned index.

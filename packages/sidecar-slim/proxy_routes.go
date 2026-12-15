@@ -32,6 +32,7 @@ type proxyTable struct {
 // A bound route owns its transport, cancellation, sockets and directory root.
 // A directory request that acquired the old table can finish opening its file.
 type boundRoute struct {
+	lease          *vaultLease
 	key, prefix    string
 	allow, caps    []string
 	handler        http.Handler
@@ -216,6 +217,13 @@ func (s *shim) bindRoute(r *boundRoute, data proxyAddData, rt proxyRouteData) *p
 	}
 	if rt.StaticIndexSHA256 != nil && rt.Dir == "" {
 		return &proxyAddFailure{"INVALID_ROUTE", "staticIndexSha256 requires a directory"}
+	}
+	if rt.VaultLease != nil {
+		lease, ok := parseVaultLease(*rt.VaultLease)
+		if !ok {
+			return &proxyAddFailure{"INVALID_ROUTE", "invalid vault lease"}
+		}
+		r.lease = lease
 	}
 	if rt.Dir != "" {
 		if !filepath.IsAbs(rt.Dir) {

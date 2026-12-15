@@ -172,7 +172,8 @@ type dialResultData struct {
 // v14: proxy:update replaces a live route table.
 // v15: public-only serves and Funnel status/change notifications.
 // v16: sealed static indexes with negotiated Brotli and identity responses.
-const sidecarProtocolVersion = 16
+// v17: live authorization for daemon-managed vault routes.
+const sidecarProtocolVersion = 17
 
 type statusData struct {
 	State       string `json:"state"`
@@ -491,6 +492,7 @@ type proxyHeaderData struct {
 // Exactly one of targetUrl/dir is set. The Rust core validates shapes, but
 // the sidecar re-checks — it must not trust the wire.
 type proxyRouteData struct {
+	VaultLease        *string           `json:"vaultLease,omitempty"`
 	StaticIndexSHA256 *string           `json:"staticIndexSha256,omitempty"`
 	Prefix            string            `json:"prefix"`
 	TargetURL         string            `json:"targetUrl,omitempty"`
@@ -2895,6 +2897,14 @@ func (s *shim) startProxyAdd(srv *tsnet.Server, lc *local.Client, data proxyAddD
 			injectIdentityHeaders(r.Header, identity)
 			injectAppCapabilities(r.Header, identity, route.caps)
 			r.Header.Set("X-Forwarded-Proto", forwardedProto)
+		}
+
+		if route.lease != nil {
+			authorized, ok := route.lease.authorize(w, r)
+			if !ok {
+				return
+			}
+			w = authorized
 		}
 
 		// WebSocket upgrades bypass ReverseProxy via hijack — only for URL

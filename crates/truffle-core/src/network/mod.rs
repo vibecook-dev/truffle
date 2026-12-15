@@ -1296,6 +1296,9 @@ pub struct ProxyRoute {
     /// relative to this route's directory. Protocol 16 or later is required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub static_index_sha256: Option<String>,
+    /// Ephemeral per-table loopback authorization. Requires sidecar protocol 17.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_lease: Option<String>,
     /// Strip the matched prefix before proxying (default false — D11;
     /// only meaningful with `target_url`).
     #[serde(default)]

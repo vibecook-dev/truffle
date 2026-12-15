@@ -1134,6 +1134,7 @@ mod tests {
                     dir: None,
                     fallback: None,
                     static_index_sha256: None,
+                    vault_lease: None,
                     strip_prefix: true,
                     allow: vec!["ops@corp.com".to_string()],
                     headers: vec![crate::network::ProxyHeader {
@@ -1147,6 +1148,7 @@ mod tests {
                     dir: Some("/srv/public".to_string()),
                     fallback: Some("/index.html".to_string()),
                     static_index_sha256: None,
+                    vault_lease: None,
                     strip_prefix: false,
                     allow: vec![],
                     headers: vec![],
