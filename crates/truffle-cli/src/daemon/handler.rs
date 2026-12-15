@@ -946,6 +946,8 @@ impl From<ProxyRouteParams> for truffle_core::proxy::ProxyRoute {
             target_url: r.target_url,
             dir: r.dir,
             fallback: r.fallback,
+            static_index_sha256: None,
+            vault_lease: None,
             strip_prefix: r.strip_prefix,
             allow: r.allow,
             headers: r.headers,

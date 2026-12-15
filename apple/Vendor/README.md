@@ -7,7 +7,7 @@
 | Upstream | `https://github.com/tailscale/libtailscale.git` |
 | Revision | `d1dc45d039edb7759ecbee6ba2aea0c4bca884b8` |
 | Embedded Tailscale | `tailscale.com v1.104.1` |
-| Go | `1.27.4` |
+| Go | `1.27.5` |
 | Recorded Apple toolchain | Xcode 16.4 (16F6), Apple Swift 6.1.2, GitHub Actions macOS 15 arm64 runner |
 | License | BSD-3-Clause; see `TAILSCALE-LICENSE` |
 
@@ -68,41 +68,38 @@ versions embedded in the resulting framework binaries.
 | `libtailscale-peer-notifications.patch` | `23be455e4c2b1637a276c5574d5e976d1c2c1f23ac5e21418e9b6f2db8fe96bf` |
 | `libtailscale-ipn-stream-recovery.patch` | `9bc20231b7e8dc81e0a09ddd178e7a6b45396882663ba57d42a0c3bb89c0bb22` |
 | `libtailscale-client-log-upload.patch` | `39cb8f97c6d269a1832c85178a6f5a0f57fd23a479cb6497f44029549b775bfe` |
-| `libtailscale/go.mod` | `958c7a0d3c69a383919adc3e49103c140861cf758f2a5d593775857d72e378de` |
-| `libtailscale/go.sum` | `6786a20f3ca1cf8710095cbbf419a8ad3a82babc8684fa65c0fe4c1df60de73c` |
+| `libtailscale/go.mod` | `3616b801080ab7c118bcdbec4a0b262f7fbcbc378df5ab56607b5ce1b24990f0` |
+| `libtailscale/go.sum` | `c581fc3dc1e8e1f51d19c717b747207eb12bc5ad4d35c8dcfd94d1a75776e610` |
 
 ## Published artifact
 
-CI built the framework from the inputs above, including `golang.org/x/net
-v0.60.0` for the October HTTP/2 security fixes. On November 17, 2026 the
-[apple-tests source build](https://github.com/vibecook-dev/truffle/actions/runs/43999530036/job/133759838336)
-passed all patched Go packages under the race detector, including the two
-client-log tests, six exact-source Swift stream tests, 121 Swift package tests,
-and iOS device, simulator and example-app builds, then uploaded the archive.
-`govulncheck` reports no reachable vulnerabilities in either Go graph.
+The December 2026 [apple-tests source build](https://github.com/vibecook-dev/truffle/actions/runs/49447126608/job/152211073215)
+uses Go 1.27.5 and `golang.org/x/net` 0.64.0 for the HTTP and
+network dependency security updates. The upstream revision, Tailscale version
+and patch set are unchanged. The build ran the patched Go packages under the
+race detector, Swift stream tests, 121 Swift package tests and the iOS device,
+simulator and example-app builds. The security audit found no reachable
+vulnerabilities in either Go graph.
 
-The [dependency release](https://github.com/vibecook-dev/truffle/releases/tag/tailscalekit-d1dc45d0-ts1.104.1-go1.27.4)
-publishes that uploaded archive unchanged, from source commit
-[`8b52def20a7f84f04e055f4d39a8bc460e2c0c58`](https://github.com/vibecook-dev/truffle/commit/8b52def20a7f84f04e055f4d39a8bc460e2c0c58).
-Its SHA-256 matches the checksum the CI run logged, GitHub's stored asset
-digest, and a fresh unauthenticated download. Both binaries embed Go 1.27.4,
-Tailscale 1.104.1 and `golang.org/x/net` 0.60.0, and both slices carry the
-reviewed privacy manifest and Swift interfaces. The root `Package.swift` pins
-the URL and checksum, and the published-package CI job resolves it before the
-package update merges. The exact patched source archive and `provenance.json`
-are attached to the release.
+The [dependency release](https://github.com/vibecook-dev/truffle/releases/tag/tailscalekit-d1dc45d0-ts1.104.1-go1.27.5)
+ships the exact CI archive built from
+[`287e6dda0e185c58df1f5e229c7b1e5caabf39d3`](https://github.com/vibecook-dev/truffle/commit/287e6dda0e185c58df1f5e229c7b1e5caabf39d3).
+Its SHA-256 matches the build log, GitHub asset digest and a fresh public
+download. Both slices include the reviewed privacy manifest and Swift
+interfaces. The root `Package.swift` pins the public URL and checksum.
+The release also includes the patched source archive and `provenance.json`.
 
 | Field | Value |
 | --- | --- |
-| Release tag | `tailscalekit-d1dc45d0-ts1.104.1-go1.27.4` |
-| Asset | `TailscaleKit.xcframework.zip` (about 24 MiB) |
-| SwiftPM checksum | `0aef708648f154abd771b239193cd13acdec4a5c906f6edad7542c74fad4af12` |
-| Patched source archive | `6d12cb7250b3fa1437183c8319f65499712ffcc7011c5f0c2788ee7fa02f2977` |
-| Device binary | `073581ac11d0c4a6c46b842a8e53686a5ada4411a95ac3e51c7bebc00c4758e1` |
-| Simulator binary | `e80d71177e065b6792c340585d4f7a863b3e8b0f0b853a69bf9ee25cd5beb663` |
+| Release tag | `tailscalekit-d1dc45d0-ts1.104.1-go1.27.5` |
+| Asset | `TailscaleKit.xcframework.zip` |
+| SwiftPM checksum | `c031868b838c12dee55cefe4a84c9b82cb48446f5bbc84219e283213e37724e1` |
+| Patched source archive | `10b0a158d853eb7108bea71b9f74a0700712378d4f51284ce36ec63685c5b597` |
+| Device binary | `df87e8fea1ab79a61d2b5f1eadb612cbc2761a91e52aa59791b077d25528f7e2` |
+| Simulator binary | `a92dcbdab798ab91ea264101837dce9687227481dccee6c83d09edc942c96f67` |
 
-The previous artifact, `tailscalekit-d1dc45d0-ts1.104.1-go1.27.3` (checksum
-`0895dc67fc6531b4b0183ae63648a8378aacd7a5a04aa35cacfdba5931fe71d3`), stays
+The previous artifact, `tailscalekit-d1dc45d0-ts1.104.1-go1.27.4` (checksum
+`0aef708648f154abd771b239193cd13acdec4a5c906f6edad7542c74fad4af12`), stays
 published for rollback.
 
 The artifact key includes the wrapper revision, embedded Tailscale version,

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/textproto"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -31,6 +32,7 @@ type proxyTable struct {
 // A bound route owns its transport, cancellation, sockets and directory root.
 // A directory request that acquired the old table can finish opening its file.
 type boundRoute struct {
+	lease          *vaultLease
 	key, prefix    string
 	allow, caps    []string
 	handler        http.Handler
@@ -213,6 +215,16 @@ func (s *shim) bindRoute(r *boundRoute, data proxyAddData, rt proxyRouteData) *p
 	if (rt.TargetURL == "") == (rt.Dir == "") {
 		return &proxyAddFailure{"INVALID_ROUTE", fmt.Sprintf("route %q needs exactly one of targetUrl and dir", rt.Prefix)}
 	}
+	if rt.StaticIndexSHA256 != nil && rt.Dir == "" {
+		return &proxyAddFailure{"INVALID_ROUTE", "staticIndexSha256 requires a directory"}
+	}
+	if rt.VaultLease != nil {
+		lease, ok := parseVaultLease(*rt.VaultLease)
+		if !ok {
+			return &proxyAddFailure{"INVALID_ROUTE", "invalid vault lease"}
+		}
+		r.lease = lease
+	}
 	if rt.Dir != "" {
 		if !filepath.IsAbs(rt.Dir) {
 			return &proxyAddFailure{"INVALID_ROUTE", fmt.Sprintf("route %q: dir must be an absolute path", rt.Prefix)}
@@ -222,7 +234,20 @@ func (s *shim) bindRoute(r *boundRoute, data proxyAddData, rt proxyRouteData) *p
 		if err != nil || root == nil {
 			return &proxyAddFailure{"STATIC_ROOT_INVALID", fmt.Sprintf("route %q static root %q cannot be opened: %v", rt.Prefix, rt.Dir, err)}
 		}
-		r.handler = withStaticResponseHeaders(newSPAFileServer(root, rt.Fallback), r.headers)
+		var handler http.Handler
+		if rt.StaticIndexSHA256 == nil {
+			handler = newSPAFileServer(root, rt.Fallback)
+		} else {
+			dir, _ := root.(*os.Root)
+			handler, err = bindStaticIndex(dir, *rt.StaticIndexSHA256, rt.Fallback, data.Tls == nil || *data.Tls, data.Funnel, r.headers)
+			if err != nil {
+				return &proxyAddFailure{"STATIC_INDEX_INVALID", fmt.Sprintf("route %q: %v", rt.Prefix, err)}
+			}
+		}
+		if r.lease != nil {
+			r.ctx, r.cancel = context.WithCancel(context.Background())
+		}
+		r.handler = withStaticResponseHeaders(handler, r.headers)
 		return nil
 	}
 	u, err := url.Parse(rt.TargetURL)

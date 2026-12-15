@@ -389,6 +389,10 @@ pub(crate) const APP_TAG_PROTOCOL_VERSION: u32 = 12;
 /// and each route's `headers`) on every response it writes (RFC 030).
 pub(crate) const RESPONSE_HEADERS_PROTOCOL_VERSION: u32 = 13;
 
+/// A legacy sidecar would silently ignore the pinned index and serve a directory.
+const STATIC_INDEX_PROTOCOL_VERSION: u32 = 16;
+const VAULT_LEASE_PROTOCOL_VERSION: u32 = 17;
+
 /// The prefix of the app tag a truffle node announces in `Hostinfo.App`.
 pub(crate) const APP_TAG_PREFIX: &str = "truffle:";
 
@@ -2007,6 +2011,22 @@ impl super::super::NetworkProvider for TailscaleProvider {
             )));
         }
 
+        if config
+            .routes
+            .iter()
+            .any(|route| route.vault_lease.is_some())
+        {
+            self.require_protocol("vaultLease", VAULT_LEASE_PROTOCOL_VERSION)
+                .await?;
+        }
+        if config
+            .routes
+            .iter()
+            .any(|route| route.static_index_sha256.is_some())
+        {
+            self.require_protocol("staticIndexSha256", STATIC_INDEX_PROTOCOL_VERSION)
+                .await?;
+        }
         if config.routes.is_empty() && config.target_port == 0 {
             self.require_protocol("empty route table", 14).await?;
         }
@@ -2126,6 +2146,22 @@ impl super::super::NetworkProvider for TailscaleProvider {
         id: &str,
         update: crate::network::ProxyUpdate,
     ) -> Result<(), NetworkError> {
+        if update
+            .routes
+            .iter()
+            .any(|route| route.vault_lease.is_some())
+        {
+            self.require_protocol("vaultLease", VAULT_LEASE_PROTOCOL_VERSION)
+                .await?;
+        }
+        if update
+            .routes
+            .iter()
+            .any(|route| route.static_index_sha256.is_some())
+        {
+            self.require_protocol("staticIndexSha256", STATIC_INDEX_PROTOCOL_VERSION)
+                .await?;
+        }
         self.require_protocol("proxy:update", 14).await?;
         let reply = self
             .command_rpc(command_type::PROXY_UPDATE, |request_id| {
@@ -2848,6 +2884,8 @@ mod diagnostic_tests {
                     target_url: None,
                     dir: Some("/srv/app".into()),
                     fallback: Some("/index.html".into()),
+                    static_index_sha256: None,
+                    vault_lease: None,
                     strip_prefix: false,
                     allow: Vec::new(),
                     headers: route,
@@ -2891,6 +2929,40 @@ mod diagnostic_tests {
         public.funnel = true;
         assert!(
             matches!(provider.proxy_add(public).await,Err(NetworkError::Unsupported(ref msg)) if msg.contains("v15"))
+        );
+
+        provider
+            .sidecar_protocol_version
+            .store(15, Ordering::Relaxed);
+        let mut indexed = params(Vec::new(), Vec::new());
+        indexed.routes[0].static_index_sha256 = Some("ab".repeat(32));
+        let update = crate::network::ProxyUpdate {
+            routes: indexed.routes.clone(),
+            ..Default::default()
+        };
+        assert!(
+            matches!(provider.proxy_add(indexed).await, Err(NetworkError::Unsupported(ref msg)) if msg.contains("v16"))
+        );
+        assert!(
+            matches!(provider.proxy_update("app", update).await, Err(NetworkError::Unsupported(ref msg)) if msg.contains("v16"))
+        );
+
+        provider
+            .sidecar_protocol_version
+            .store(16, Ordering::Relaxed);
+        let mut managed = params(Vec::new(), Vec::new());
+        managed.routes[0].vault_lease = Some("guard".into());
+        let wire = serde_json::to_value(proxy_add_command(&managed)).unwrap();
+        assert_eq!(wire["routes"][0]["vaultLease"], "guard");
+        let update = crate::network::ProxyUpdate {
+            routes: managed.routes.clone(),
+            ..Default::default()
+        };
+        assert!(
+            matches!(provider.proxy_add(managed).await, Err(NetworkError::Unsupported(ref msg)) if msg.contains("v17"))
+        );
+        assert!(
+            matches!(provider.proxy_update("app", update).await, Err(NetworkError::Unsupported(ref msg)) if msg.contains("v17"))
         );
 
         let old = RESPONSE_HEADERS_PROTOCOL_VERSION - 1;
@@ -2945,6 +3017,8 @@ mod diagnostic_tests {
                 target_url: None,
                 dir: Some("/srv/app".into()),
                 fallback: None,
+                static_index_sha256: None,
+                vault_lease: None,
                 strip_prefix: false,
                 allow: Vec::new(),
                 headers,

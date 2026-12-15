@@ -171,7 +171,9 @@ type dialResultData struct {
 // or to an event the core relies on.
 // v14: proxy:update replaces a live route table.
 // v15: public-only serves and Funnel status/change notifications.
-const sidecarProtocolVersion = 15
+// v16: sealed static indexes with negotiated Brotli and identity responses.
+// v17: live authorization for daemon-managed vault routes.
+const sidecarProtocolVersion = 17
 
 type statusData struct {
 	State       string `json:"state"`
@@ -490,13 +492,15 @@ type proxyHeaderData struct {
 // Exactly one of targetUrl/dir is set. The Rust core validates shapes, but
 // the sidecar re-checks — it must not trust the wire.
 type proxyRouteData struct {
-	Prefix      string            `json:"prefix"`
-	TargetURL   string            `json:"targetUrl,omitempty"`
-	Dir         string            `json:"dir,omitempty"`
-	Fallback    string            `json:"fallback,omitempty"`
-	StripPrefix bool              `json:"stripPrefix,omitempty"`
-	Allow       []string          `json:"allow,omitempty"`
-	Headers     []proxyHeaderData `json:"headers,omitempty"`
+	VaultLease        *string           `json:"vaultLease,omitempty"`
+	StaticIndexSHA256 *string           `json:"staticIndexSha256,omitempty"`
+	Prefix            string            `json:"prefix"`
+	TargetURL         string            `json:"targetUrl,omitempty"`
+	Dir               string            `json:"dir,omitempty"`
+	Fallback          string            `json:"fallback,omitempty"`
+	StripPrefix       bool              `json:"stripPrefix,omitempty"`
+	Allow             []string          `json:"allow,omitempty"`
+	Headers           []proxyHeaderData `json:"headers,omitempty"`
 }
 
 // proxyRemoveData is the payload for proxy:remove commands.
@@ -2846,13 +2850,8 @@ func (s *shim) startProxyAdd(srv *tsnet.Server, lc *local.Client, data proxyAddD
 	entry.table.Store(table)
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Identity first (§9.2): resolve who is calling from the WireGuard
-		// tunnel, strip anything they claimed in our header namespace, gate,
-		// then inject the verified values for the backend.
-		var identity peerIdentityData
-		if !entry.funnel {
-			identity = s.proxyWhois(lc, r.RemoteAddr)
-		}
+		// The route chooses the identity freshness requirement. Strip
+		// untrusted headers before matching or building any response.
 		sanitizeTailscaleHeaders(r.Header)
 		sanitizeTailscaleHeaders(r.Trailer)
 
@@ -2865,7 +2864,8 @@ func (s *shim) startProxyAdd(srv *tsnet.Server, lc *local.Client, data proxyAddD
 
 		if route.root != nil {
 			defer route.releaseFile()
-		} else {
+		}
+		if route.ctx != nil {
 			ctx, cancel := context.WithCancel(r.Context())
 			stop := context.AfterFunc(route.ctx, cancel)
 			if route.ctx.Err() != nil {
@@ -2873,6 +2873,38 @@ func (s *shim) startProxyAdd(srv *tsnet.Server, lc *local.Client, data proxyAddD
 			}
 			defer func() { stop(); cancel() }()
 			r = r.WithContext(ctx)
+		}
+		var identity peerIdentityData
+		var samePeer func(context.Context) bool
+		if !entry.funnel {
+			if route.lease == nil {
+				identity = s.proxyWhois(lc, r.RemoteAddr)
+			} else {
+				// A vault grant is renewed more often than the ordinary
+				// identity cache. Re-read the tunnel principal at both
+				// admission and renewal, even on a keep-alive connection.
+				addr := r.RemoteAddr
+				lookup := func(parent context.Context) (peerIdentityData, bool) {
+					ctx, cancel := context.WithTimeout(parent, whoisTimeout)
+					defer cancel()
+					answer, err := lc.WhoIs(ctx, addr)
+					if err != nil || answer == nil || answer.Node == nil {
+						return peerIdentityData{}, false
+					}
+					return identityFromWhois(answer), true
+				}
+				var known bool
+				identity, known = lookup(r.Context())
+				if !known {
+					w.Header().Set("Cache-Control", "no-store")
+					http.Error(w, "Forbidden", http.StatusForbidden)
+					return
+				}
+				samePeer = func(ctx context.Context) bool {
+					now, ok := lookup(ctx)
+					return ok && now.NodeID == identity.NodeID && now.UserID == identity.UserID && now.LoginName == identity.LoginName
+				}
+			}
 		}
 		if !allowedLogin(route.allow, identity.LoginName) {
 			// Bare 403 (§9.7): no detail about the gate to non-matching callers.
@@ -2893,6 +2925,22 @@ func (s *shim) startProxyAdd(srv *tsnet.Server, lc *local.Client, data proxyAddD
 			injectIdentityHeaders(r.Header, identity)
 			injectAppCapabilities(r.Header, identity, route.caps)
 			r.Header.Set("X-Forwarded-Proto", forwardedProto)
+		}
+
+		if route.lease != nil {
+			authorized, ok := route.lease.authorize(w, r)
+			if !ok {
+				return
+			}
+			authorized.samePeer = samePeer
+			if route.target != nil {
+				// A stalled backend or quiet SSE subscription may never
+				// call Write again. Cancel its transport on a lost grant.
+				ctx, stop := authorized.monitor()
+				defer stop()
+				r = r.WithContext(ctx)
+			}
+			w = authorized
 		}
 
 		// WebSocket upgrades bypass ReverseProxy via hijack — only for URL

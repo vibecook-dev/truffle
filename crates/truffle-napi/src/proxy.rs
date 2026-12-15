@@ -117,6 +117,8 @@ impl From<NapiProxyRoute> for truffle_core::network::ProxyRoute {
             target_url: r.target_url,
             dir: r.dir,
             fallback: r.fallback,
+            static_index_sha256: None,
+            vault_lease: None,
             strip_prefix: r.strip_prefix.unwrap_or(false),
             allow: r.allow.unwrap_or_default(),
             headers: r
