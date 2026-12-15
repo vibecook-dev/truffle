@@ -91,11 +91,12 @@ func (l *vaultLease) authorize(w http.ResponseWriter, r *http.Request) (*leasedR
 // a partly delivered asset. Incoming requests always start with a fresh nonce.
 type leasedResponse struct {
 	http.ResponseWriter
-	ctx     context.Context
-	lease   *vaultLease
-	mu      sync.Mutex
-	revoked bool
-	granted time.Time
+	ctx      context.Context
+	lease    *vaultLease
+	samePeer func(context.Context) bool
+	mu       sync.Mutex
+	revoked  bool
+	granted  time.Time
 }
 
 // ReverseProxy may flush from a timer goroutine. Serialize checks with
@@ -105,7 +106,7 @@ func (w *leasedResponse) validLocked() bool {
 		return false
 	}
 	if time.Since(w.granted) >= time.Second {
-		if !w.lease.allow(w.ctx) {
+		if (w.samePeer != nil && !w.samePeer(w.ctx)) || !w.lease.allow(w.ctx) {
 			w.revoked = true
 			return false
 		}
@@ -113,6 +114,45 @@ func (w *leasedResponse) validLocked() bool {
 	}
 	return true
 }
+
+// monitor renews a proxy response even when the backend is idle.
+// There is no polling goroutine for a short response. The timer shares
+// the writer's renewal lock but never calls an HTTP writer itself.
+func (w *leasedResponse) monitor() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(w.ctx)
+	w.ctx = ctx
+	var timer *time.Timer
+	var poll func()
+	poll = func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if !w.validLocked() {
+			cancel()
+			return
+		}
+		timer.Reset(time.Until(w.granted.Add(time.Second)))
+	}
+	w.mu.Lock()
+	timer = time.AfterFunc(time.Second, poll)
+	w.mu.Unlock()
+	return ctx, func() {
+		cancel()
+		w.mu.Lock()
+		timer.Stop()
+		w.mu.Unlock()
+	}
+}
+
+// Bound time blocked writing to a peer that stopped reading. Clear the
+// deadline between writes so a quiet event stream can remain open.
+func (w *leasedResponse) boundWrite() func() {
+	c := http.NewResponseController(w.ResponseWriter)
+	if c.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
+		return func() {}
+	}
+	return func() { _ = c.SetWriteDeadline(time.Time{}) }
+}
+
 func (w *leasedResponse) WriteHeader(code int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -124,15 +164,36 @@ func (w *leasedResponse) WriteHeader(code int) {
 		}
 		panic(http.ErrAbortHandler)
 	}
+	defer w.boundWrite()()
 	w.ResponseWriter.WriteHeader(code)
 }
 func (w *leasedResponse) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.validLocked() {
-		panic(http.ErrAbortHandler)
+	// A verified object can arrive in a single large Write. Keep checking
+	// as the client drains it. Bytes already handed to the socket cannot
+	// be recalled.
+	total := 0
+	for {
+		if !w.validLocked() {
+			panic(http.ErrAbortHandler)
+		}
+		part := p[:min(len(p), 32*1024)]
+		clearDeadline := w.boundWrite()
+		n, err := w.ResponseWriter.Write(part)
+		clearDeadline()
+		total += n
+		if err != nil {
+			return total, err
+		}
+		if n != len(part) {
+			return total, io.ErrShortWrite
+		}
+		p = p[n:]
+		if len(p) == 0 {
+			return total, nil
+		}
 	}
-	return w.ResponseWriter.Write(p)
 }
 func (w *leasedResponse) FlushError() error {
 	w.mu.Lock()
@@ -140,6 +201,7 @@ func (w *leasedResponse) FlushError() error {
 	if !w.validLocked() {
 		return http.ErrAbortHandler
 	}
+	defer w.boundWrite()()
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 func (w *leasedResponse) Flush() { _ = w.FlushError() }

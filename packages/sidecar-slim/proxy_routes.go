@@ -244,6 +244,9 @@ func (s *shim) bindRoute(r *boundRoute, data proxyAddData, rt proxyRouteData) *p
 				return &proxyAddFailure{"STATIC_INDEX_INVALID", fmt.Sprintf("route %q: %v", rt.Prefix, err)}
 			}
 		}
+		if r.lease != nil {
+			r.ctx, r.cancel = context.WithCancel(context.Background())
+		}
 		r.handler = withStaticResponseHeaders(handler, r.headers)
 		return nil
 	}
