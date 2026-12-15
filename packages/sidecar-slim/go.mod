@@ -3,7 +3,7 @@ module github.com/vibecook-dev/truffle/packages/sidecar-slim
 go 1.27.5
 
 require (
-	github.com/andybalholm/brotli v1.2.7
+	github.com/andybalholm/brotli v1.3.0
 	golang.org/x/sync v0.25.0
 	gvisor.dev/gvisor v0.0.0-20260915211658-a6f909f08a72
 	tailscale.com v1.104.1
