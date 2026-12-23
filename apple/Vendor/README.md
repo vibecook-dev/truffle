@@ -6,15 +6,17 @@
 | --- | --- |
 | Upstream | `https://github.com/tailscale/libtailscale.git` |
 | Revision | `d1dc45d039edb7759ecbee6ba2aea0c4bca884b8` |
-| Embedded Tailscale | `tailscale.com v1.104.1` |
+| Embedded Tailscale | `tailscale.com v1.106.7` (the published artifact below still embeds 1.104.1) |
 | Go | `1.27.5` |
 | Recorded Apple toolchain | Xcode 16.4 (16F6), Apple Swift 6.1.2, GitHub Actions macOS 15 arm64 runner |
 | License | BSD-3-Clause; see `TAILSCALE-LICENSE` |
 
-Upstream libtailscale `main` also pins Tailscale 1.104.1, but with Go 1.27.1
-and `golang.org/x/net` 0.59.0. The tracked `libtailscale/go.mod` and
+At this revision, upstream pins Tailscale 1.104.1, Go 1.27.1 and
+`golang.org/x/net` 0.59.0. The tracked `libtailscale/go.mod` and
 `libtailscale/go.sum` replace that dependency graph in a temporary detached
-worktree. The materializer requires the same
+worktree. Update them there too, with the patches applied: this folder holds
+no Go source, so `go mod tidy` run in it (as Dependabot does) empties both
+files. The materializer requires the same
 Tailscale version as the sidecar, checks the Go toolchain, builds with
 `-mod=readonly -trimpath -buildvcs=false`, and verifies the Go/Tailscale
 versions embedded in the resulting framework binaries.
@@ -68,8 +70,8 @@ versions embedded in the resulting framework binaries.
 | `libtailscale-peer-notifications.patch` | `23be455e4c2b1637a276c5574d5e976d1c2c1f23ac5e21418e9b6f2db8fe96bf` |
 | `libtailscale-ipn-stream-recovery.patch` | `9bc20231b7e8dc81e0a09ddd178e7a6b45396882663ba57d42a0c3bb89c0bb22` |
 | `libtailscale-client-log-upload.patch` | `39cb8f97c6d269a1832c85178a6f5a0f57fd23a479cb6497f44029549b775bfe` |
-| `libtailscale/go.mod` | `3616b801080ab7c118bcdbec4a0b262f7fbcbc378df5ab56607b5ce1b24990f0` |
-| `libtailscale/go.sum` | `c581fc3dc1e8e1f51d19c717b747207eb12bc5ad4d35c8dcfd94d1a75776e610` |
+| `libtailscale/go.mod` | `2eb1a6d757daac52c31f5af533b98dda6c52ba901d0084044c881a72a516ce1b` |
+| `libtailscale/go.sum` | `30f254cc9fdafc5cca4eeb93d5eaf47d9ef2606521b0dcd71710e0acbcf17c3a` |
 
 ## Published artifact
 
