@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -156,6 +157,39 @@ func (s *shim) handleListenPacket(data json.RawMessage) {
 	}()
 }
 
+// udpSendWait bounds one wait for space in the tailnet socket's send buffer.
+// Draining a full buffer (212 KiB) takes a few milliseconds, so a longer wait
+// is most likely the missed wake-up described on tailnetSender.
+const udpSendWait = 10 * time.Millisecond
+
+// tailnetSender writes datagrams to a tsnet UDP socket without hanging.
+//
+// gVisor's gonet.UDPConn.WriteTo finds the send buffer full first and registers
+// for "writable" second. If the buffer drains completely in between, nothing is
+// left in flight to signal it again and the write waits forever, which used to
+// stop the relay for good after a large burst. That wait honours the write
+// deadline, and a timed-out write sent nothing, so writing again is safe.
+type tailnetSender struct {
+	pc       net.PacketConn
+	deadline time.Time
+}
+
+// send blocks while the buffer is genuinely full, as WriteTo does, until ctx
+// ends. A deadline serves several datagrams: setting one costs a timer.
+func (s *tailnetSender) send(ctx context.Context, payload []byte, addr net.Addr) error {
+	for {
+		if now := time.Now(); s.deadline.Sub(now) < udpSendWait/2 {
+			s.deadline = now.Add(udpSendWait)
+			s.pc.SetWriteDeadline(s.deadline)
+		}
+		_, err := s.pc.WriteTo(payload, addr)
+		var netErr net.Error
+		if err == nil || !errors.As(err, &netErr) || !netErr.Timeout() || ctx.Err() != nil {
+			return err
+		}
+	}
+}
+
 // runUDPRelay authenticates one loopback source, pins it for this lease, then
 // forwards datagrams. It never injects diagnostic payloads into application IO.
 func runUDPRelay(ctx context.Context, r *udpRelay, token []byte) {
@@ -212,6 +246,7 @@ func runUDPRelay(ctx context.Context, r *udpRelay, token []byte) {
 		}
 	}()
 	defer func() { r.close(); <-done }()
+	tailnet := &tailnetSender{pc: pc}
 	for {
 		n, sender, err := local.ReadFrom(buf)
 		if err != nil {
@@ -233,7 +268,7 @@ func runUDPRelay(ctx context.Context, r *udpRelay, token []byte) {
 		// that gVisor's IPv4 PacketConn cannot route.
 		addr := &net.UDPAddr{IP: net.IP(append([]byte(nil), buf[:4]...)), Port: int(binary.BigEndian.Uint16(buf[4:6]))}
 		// An unreachable destination is per-datagram and does not kill the relay.
-		if _, err := pc.WriteTo(buf[6:n], addr); err != nil && ctx.Err() != nil {
+		if err := tailnet.send(ctx, buf[6:n], addr); err != nil && ctx.Err() != nil {
 			return
 		}
 	}
