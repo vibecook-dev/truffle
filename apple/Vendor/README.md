@@ -6,7 +6,7 @@
 | --- | --- |
 | Upstream | `https://github.com/tailscale/libtailscale.git` |
 | Revision | `d1dc45d039edb7759ecbee6ba2aea0c4bca884b8` |
-| Embedded Tailscale | `tailscale.com v1.106.7` (the published artifact below still embeds 1.104.1) |
+| Embedded Tailscale | `tailscale.com v1.106.7` |
 | Go | `1.27.5` |
 | Recorded Apple toolchain | Xcode 16.4 (16F6), Apple Swift 6.1.2, GitHub Actions macOS 15 arm64 runner |
 | License | BSD-3-Clause; see `TAILSCALE-LICENSE` |
@@ -89,17 +89,17 @@ versions embedded in the resulting framework binaries.
 
 ## Published artifact
 
-The December 2026 [apple-tests source build](https://github.com/vibecook-dev/truffle/actions/runs/49447126608/job/152211073215)
-uses Go 1.27.5 and `golang.org/x/net` 0.64.0 for the HTTP and
-network dependency security updates. The upstream revision, Tailscale version
-and patch set are unchanged. The build ran the patched Go packages under the
-race detector, Swift stream tests, 121 Swift package tests and the iOS device,
+The December 2026 [apple-tests source build](https://github.com/vibecook-dev/truffle/actions/runs/51511440446/job/159193565926)
+embeds Tailscale 1.106.7 and adds `libtailscale-accept-handoff.patch`. The
+upstream revision, Go 1.27.5, `golang.org/x/net` 0.64.0 and the other four
+patches are unchanged. The build ran the patched Go packages under the race
+detector, Swift stream tests, 121 Swift package tests and the iOS device,
 simulator and example-app builds. The security audit found no reachable
 vulnerabilities in either Go graph.
 
-The [dependency release](https://github.com/vibecook-dev/truffle/releases/tag/tailscalekit-d1dc45d0-ts1.104.1-go1.27.5)
+The [dependency release](https://github.com/vibecook-dev/truffle/releases/tag/tailscalekit-d1dc45d0-ts1.106.7-go1.27.5)
 ships the exact CI archive built from
-[`287e6dda0e185c58df1f5e229c7b1e5caabf39d3`](https://github.com/vibecook-dev/truffle/commit/287e6dda0e185c58df1f5e229c7b1e5caabf39d3).
+[`48022fe1861b317063e70303c2662b59fdf41e66`](https://github.com/vibecook-dev/truffle/commit/48022fe1861b317063e70303c2662b59fdf41e66).
 Its SHA-256 matches the build log, GitHub asset digest and a fresh public
 download. Both slices include the reviewed privacy manifest and Swift
 interfaces. The root `Package.swift` pins the public URL and checksum.
@@ -107,15 +107,15 @@ The release also includes the patched source archive and `provenance.json`.
 
 | Field | Value |
 | --- | --- |
-| Release tag | `tailscalekit-d1dc45d0-ts1.104.1-go1.27.5` |
+| Release tag | `tailscalekit-d1dc45d0-ts1.106.7-go1.27.5` |
 | Asset | `TailscaleKit.xcframework.zip` |
-| SwiftPM checksum | `c031868b838c12dee55cefe4a84c9b82cb48446f5bbc84219e283213e37724e1` |
-| Patched source archive | `10b0a158d853eb7108bea71b9f74a0700712378d4f51284ce36ec63685c5b597` |
-| Device binary | `df87e8fea1ab79a61d2b5f1eadb612cbc2761a91e52aa59791b077d25528f7e2` |
-| Simulator binary | `a92dcbdab798ab91ea264101837dce9687227481dccee6c83d09edc942c96f67` |
+| SwiftPM checksum | `fde1633281cd14924ae2f71ba9da07c902b6fdd70c108f752fb8831aae98730f` |
+| Patched source archive | `e263cb2b06633230194274712d5e224247ee77d98d7b765643f0119d854cd69d` |
+| Device binary | `c210f2642655b9e810b0e170c90a2fa1be131c9b8f0f190b2dcee7e85386a6d6` |
+| Simulator binary | `fd44e4d817dfecc7eae31204593350a746ef849d9c8d9a8fab069728b0ef6756` |
 
-The previous artifact, `tailscalekit-d1dc45d0-ts1.104.1-go1.27.4` (checksum
-`0aef708648f154abd771b239193cd13acdec4a5c906f6edad7542c74fad4af12`), stays
+The previous artifact, `tailscalekit-d1dc45d0-ts1.104.1-go1.27.5` (checksum
+`c031868b838c12dee55cefe4a84c9b82cb48446f5bbc84219e283213e37724e1`), stays
 published for rollback.
 
 The artifact key includes the wrapper revision, embedded Tailscale version,

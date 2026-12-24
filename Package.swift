@@ -48,8 +48,8 @@ let package = Package(
         .binaryTarget(
             name: "TailscaleKit",
             url:
-                "https://github.com/vibecook-dev/truffle/releases/download/tailscalekit-d1dc45d0-ts1.104.1-go1.27.5/TailscaleKit.xcframework.zip",
-            checksum: "c031868b838c12dee55cefe4a84c9b82cb48446f5bbc84219e283213e37724e1"
+                "https://github.com/vibecook-dev/truffle/releases/download/tailscalekit-d1dc45d0-ts1.106.7-go1.27.5/TailscaleKit.xcframework.zip",
+            checksum: "fde1633281cd14924ae2f71ba9da07c902b6fdd70c108f752fb8831aae98730f"
         ),
         .target(
             name: "Truffle",
