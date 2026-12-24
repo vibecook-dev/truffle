@@ -258,5 +258,12 @@
     "tsnet-sidecar-linux-amd64": "063eb804dc6c1583277b6c25ea3265cab29023a2064ad0c9d0faf378bc1d36b4",
     "tsnet-sidecar-linux-arm64": "8714f8be79aa88fd964d54cb5cf72a684994e7adfe275f23c675bbe42e4f0baa",
     "tsnet-sidecar-windows-amd64.exe": "f540cba26613f609bd0adc4e698430f6da0ac3270dfad02d2e70214dee46efe8"
+  },
+  "0.8.1": {
+    "tsnet-sidecar-darwin-arm64": "4e0dd61cf8f584d9181c1afe97ca94457359816aeecf6ff5b0963572c437203f",
+    "tsnet-sidecar-darwin-amd64": "2c91fe843748d43a661056379e1604029f0616f580c9a7b1ff4c40323ced73c0",
+    "tsnet-sidecar-linux-amd64": "373a1e71ca86cc9bf3cdb1fc8d84ec441b85e09d8c376c71f5de51b91be868bd",
+    "tsnet-sidecar-linux-arm64": "d9380816ef5236f658ad4b50c005dc37d2ea387c940446fd704e58c05e1f823e",
+    "tsnet-sidecar-windows-amd64.exe": "95a83d25c47f5f93588dc8cbefac6383f1cbe2de9bb14b3a8a1071150681d92a"
   }
 }
