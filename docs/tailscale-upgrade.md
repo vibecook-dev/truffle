@@ -1,3 +1,94 @@
+# Tailscale 1.106.7 (December 2026)
+
+Both Go module graphs move from Tailscale 1.104.1 to 1.106.7. Go stays at
+1.27.5 and `golang.org/x/net` at 0.64.0.
+
+The reason is a receive loop that could stop for good. In 1.104.1, magicsock
+returns a UDP read error to wireguard-go, which ends that receive loop on a
+non-temporary error, or after ten retries. A node could then stay unreachable
+over UDP after a network change until it was restarted
+([tailscale/tailscale#19504](https://github.com/tailscale/tailscale/issues/19504)).
+In 1.106.7, `mkReceiveFunc` (`wgengine/magicsock/magicsock.go:1841-1862`)
+retries every read error except "closed", and rebinds the socket when the error
+says that it has gone bad.
+
+libtailscale stays at `d1dc45d` with the same four patches. Upstream `main`
+(`6e39932`) pins Tailscale 1.106.3, but moving there is the larger change: all
+four patches fail to apply, and it rewrites the Swift notification reader and
+the types that `TruffleTailscale` uses. Upstream still keys connection cleanup
+by the C-side descriptor
+([tailscale/libtailscale#69](https://github.com/tailscale/libtailscale/pull/69)
+is open) and has no client-log switch. It now has its own `peerChanges` option
+and its own unexpected-close error, so a later move may need less of the two
+Swift patches.
+
+The Apple graph was updated in the patched libtailscale source. Dependabot
+runs `go mod tidy` in `apple/Vendor/libtailscale`, which holds no Go source, so
+its PR for that folder empties `go.mod` and `go.sum`: close it instead of
+merging it.
+
+## Behaviour changes
+
+- **UDP bursts can lose datagrams on the sender.** netstack's 512-packet
+  outbound queue now drops a packet when it is full; 1.104.1 made the writer
+  wait. gVisor hides the error from UDP writers, as Linux does, so
+  `runUDPRelay` sees a successful write and the datagram is gone. TCP and QUIC
+  retransmit. Tailscale counts these drops in
+  `tailscaled_outbound_dropped_packets_total{reason="queue_full"}`, and
+  `truffle-bench`'s UDP loss locality reports them as `local_send_drops`.
+- **Hybrid post-quantum handshakes.** Two nodes that both run 1.106 or later
+  use ML-KEM-768 in the WireGuard handshake; with an older peer the handshake
+  is unchanged. The first message grows from 148 to 1348 bytes, so a path with
+  a small MTU can lose it. Retries are also sent through DERP.
+- **TCP loss recovery.** tsnet turns off gVisor's RACK by default and uses SACK
+  recovery. `TS_NETSTACK_ENABLE_RACK=true` turns RACK back on.
+- **Name resolution.** `tsnet.Server.Dial` resolves names through the tailnet's
+  DNS configuration before the host's resolver. Truffle dials peers, whose
+  names MagicDNS already answered.
+- **Linux sidecars** bind up to 16 UDP sockets per address family on one port
+  (`TS_DEBUG_MAX_QUEUES` sets the number).
+
+## Validation on December 23, 2026
+
+Local, on macOS 26 (arm64) with Go 1.27.5 and Xcode 27.3:
+
+- Sidecar: `go mod tidy -diff`, `go mod verify` and `go vet` are clean, and the
+  171 tests that need no fieldd fixture pass under the race detector. All five
+  release targets build with `CGO_ENABLED=0`; each binary embeds Go 1.27.5 and
+  Tailscale 1.106.7. The suite ran at background priority, where a few
+  timing tests fail now and then on 1.104.1 too; each passes at normal priority.
+- Apple: the materializer builds both framework slices, which embed Go 1.27.5,
+  Tailscale 1.106.7 and `golang.org/x/net` 0.64.0. The 6 patched C-binding
+  tests pass under the race detector, as do the 6 Swift stream tests, 121 Swift
+  package tests, and the iOS device, simulator and example-app builds.
+- `TestGetRemoteAddr` (libtailscale) is flaky on macOS with either version. A
+  new connection sometimes reads EOF before its first byte. It fails every time
+  when the process runs at background priority (`taskpolicy -b`: 40 of 40 runs
+  on 1.104.1 and on 1.106.7) and rarely at normal priority. This upgrade does
+  not cause or fix it.
+- Rust: `cargo test --locked --workspace --exclude truffle-bench-app` passes
+  with the new sidecar: 850 tests, of which 31 are live tailnet tests that
+  skipped without a key. Clippy and rustfmt are clean.
+- `scripts/check-go-security.sh` (govulncheck 1.9.0) finds no reachable
+  vulnerabilities in either graph.
+
+The live tailnet tests were not run locally. They passed in CI for the same
+sidecar module graph (#294).
+
+## Still to do
+
+The root `Package.swift` pins the published
+`tailscalekit-d1dc45d0-ts1.104.1-go1.27.5` framework, so Swift apps that
+resolve the package by URL keep the 1.104.1 receive loop. Follow the "Future
+publication sequence" below: publish the framework that `apple-tests` builds
+from this change as `tailscalekit-d1dc45d0-ts1.106.7-go1.27.5`, then update the
+URL and checksum in `Package.swift` and the provenance record.
+
+Rollback: revert this change. The sidecar and both module graphs return to
+1.104.1, and the published 1.104.1 framework stays available.
+
+---
+
 # TailscaleKit with the client-log switch and Go 1.27.4 (November 2026)
 
 TailscaleKit gains `Configuration.clientLogUpload`, and `TruffleTailscale` gains
