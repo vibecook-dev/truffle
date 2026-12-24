@@ -12,7 +12,8 @@ In 1.106.7, `mkReceiveFunc` (`wgengine/magicsock/magicsock.go:1841-1862`)
 retries every read error except "closed", and rebinds the socket when the error
 says that it has gone bad.
 
-libtailscale stays at `d1dc45d` with the same four patches. Upstream `main`
+libtailscale stays at `d1dc45d` with the same four patches, plus a new one for
+accepted connections (see below). Upstream `main`
 (`6e39932`) pins Tailscale 1.106.3, but moving there is the larger change: all
 four patches fail to apply, and it rewrites the Swift notification reader and
 the types that `TruffleTailscale` uses. Upstream still keys connection cleanup
@@ -65,8 +66,9 @@ Local, on macOS 26 (arm64) with Go 1.27.5 and Xcode 27.3:
   normal priority and fails every run at background priority (`taskpolicy -b`,
   40 of 40 on 1.104.1 and on 1.106.7). `TsnetListen` closes its copy of the
   descriptor right after `sendmsg`, and macOS can discard a socket that is still
-  in flight. Delaying that close makes the test pass. This upgrade neither
-  causes nor fixes it.
+  in flight. The upgrade neither causes nor fixes this;
+  `libtailscale-accept-handoff.patch` does fix it, by keeping that copy open
+  until `TsnetAccept` has received the connection.
 - Rust: `cargo test --locked --workspace --exclude truffle-bench-app` passes
   with the new sidecar: 850 tests, of which 31 are live tailnet tests that
   skipped without a key. Clippy and rustfmt are clean.
@@ -76,17 +78,17 @@ Local, on macOS 26 (arm64) with Go 1.27.5 and Xcode 27.3:
 The live tailnet tests were not run locally. They passed in CI for the same
 sidecar module graph (#294).
 
-## Still to do
+## Publication
 
-The root `Package.swift` pins the published
-`tailscalekit-d1dc45d0-ts1.104.1-go1.27.5` framework, so Swift apps that
-resolve the package by URL keep the 1.104.1 receive loop. Follow the "Future
-publication sequence" below: publish the framework that `apple-tests` builds
-from this change as `tailscalekit-d1dc45d0-ts1.106.7-go1.27.5`, then update the
-URL and checksum in `Package.swift` and the provenance record.
+The framework that `apple-tests` built from `main` with both changes is
+published unchanged as
+[`tailscalekit-d1dc45d0-ts1.106.7-go1.27.5`](https://github.com/vibecook-dev/truffle/releases/tag/tailscalekit-d1dc45d0-ts1.106.7-go1.27.5),
+and the root `Package.swift` pins it. `apple/Vendor/README.md` records its
+inputs and checksums.
 
-Rollback: revert this change. The sidecar and both module graphs return to
-1.104.1, and the published 1.104.1 framework stays available.
+Rollback: revert the upgrade and the `Package.swift` pin together. The sidecar
+and both module graphs return to 1.104.1, and the published 1.104.1 framework
+stays available.
 
 ---
 
