@@ -1,6 +1,6 @@
 {
   "name": "@vibecook/truffle-sidecar-darwin-arm64",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Truffle sidecar binary for macOS ARM64 (Apple Silicon)",
   "license": "MIT",
   "author": "James Yong",

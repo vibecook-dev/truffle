@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.1](https://github.com/vibecook-dev/truffle/compare/truffle-v0.8.0...truffle-v0.8.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **apple:** keep accepted connections alive on their way to Swift ([#297](https://github.com/vibecook-dev/truffle/issues/297)) ([48022fe](https://github.com/vibecook-dev/truffle/commit/48022fe1861b317063e70303c2662b59fdf41e66))
+* **apple:** ship TailscaleKit with Tailscale 1.106.7 to Swift apps ([#299](https://github.com/vibecook-dev/truffle/issues/299)) ([0177355](https://github.com/vibecook-dev/truffle/commit/017735500feb08e21d58a59e1559fe632984cb36))
+* **deps:** upgrade Tailscale to 1.106.7 in the sidecar and Apple graphs ([#295](https://github.com/vibecook-dev/truffle/issues/295)) ([27ed0b8](https://github.com/vibecook-dev/truffle/commit/27ed0b8da733224e3f3dbac9c8f9b78dd99f92a3))
+* **sidecar:** keep the UDP relay sending after its send buffer fills ([#296](https://github.com/vibecook-dev/truffle/issues/296)) ([2d70fc9](https://github.com/vibecook-dev/truffle/commit/2d70fc99a87e97b630701aa93c53d8e1c4cdcf23))
+
 ## [0.8.0](https://github.com/vibecook-dev/truffle/compare/truffle-v0.7.31...truffle-v0.8.0) (2026-12-15)
 
 
