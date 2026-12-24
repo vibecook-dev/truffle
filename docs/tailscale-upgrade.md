@@ -53,19 +53,20 @@ merging it.
 Local, on macOS 26 (arm64) with Go 1.27.5 and Xcode 27.3:
 
 - Sidecar: `go mod tidy -diff`, `go mod verify` and `go vet` are clean, and the
-  171 tests that need no fieldd fixture pass under the race detector. All five
+  174 tests that need no fieldd fixture pass under the race detector. All five
   release targets build with `CGO_ENABLED=0`; each binary embeds Go 1.27.5 and
-  Tailscale 1.106.7. The suite ran at background priority, where a few
-  timing tests fail now and then on 1.104.1 too; each passes at normal priority.
+  Tailscale 1.106.7.
 - Apple: the materializer builds both framework slices, which embed Go 1.27.5,
   Tailscale 1.106.7 and `golang.org/x/net` 0.64.0. The 6 patched C-binding
   tests pass under the race detector, as do the 6 Swift stream tests, 121 Swift
   package tests, and the iOS device, simulator and example-app builds.
-- `TestGetRemoteAddr` (libtailscale) is flaky on macOS with either version. A
-  new connection sometimes reads EOF before its first byte. It fails every time
-  when the process runs at background priority (`taskpolicy -b`: 40 of 40 runs
-  on 1.104.1 and on 1.106.7) and rarely at normal priority. This upgrade does
-  not cause or fix it.
+- `TestGetRemoteAddr` (libtailscale) is flaky on macOS with either version: an
+  accepted connection sometimes reads EOF before its first byte. It is rare at
+  normal priority and fails every run at background priority (`taskpolicy -b`,
+  40 of 40 on 1.104.1 and on 1.106.7). `TsnetListen` closes its copy of the
+  descriptor right after `sendmsg`, and macOS can discard a socket that is still
+  in flight. Delaying that close makes the test pass. This upgrade neither
+  causes nor fixes it.
 - Rust: `cargo test --locked --workspace --exclude truffle-bench-app` passes
   with the new sidecar: 850 tests, of which 31 are live tailnet tests that
   skipped without a key. Clippy and rustfmt are clean.
