@@ -24,7 +24,7 @@ import (
 // netstack over a loopback NIC: the same gonet.TCPConn type tsnet hands the
 // sidecar for every tailnet connection (deadlines via time.AfterFunc, writes
 // into gVisor's send buffer), with tsnet's TCP buffer and SACK settings
-// (wgengine/netstack, v1.104.1). No Tailscale, no network: the loopback NIC's
+// (wgengine/netstack, v1.106.7). No Tailscale, no network: the loopback NIC's
 // 64 KiB MTU makes it far cheaper per byte than a real tailnet path, which
 // leaves the bridge loop's own costs MORE visible, not less.
 func gonetPair(tb testing.TB) (client, server net.Conn) {
