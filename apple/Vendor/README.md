@@ -40,6 +40,19 @@ versions embedded in the resulting framework binaries.
   truffle's earlier remote-address patch: each connection's remote address
   travels with its descriptor in one fixed-size record and is recorded under
   the received descriptor. The typed-DERP-ID test patch is upstream as well.
+- `libtailscale-accept-handoff.patch` stops accepted connections from dying on
+  their way to Swift. `TsnetListen` passes each connection's descriptor to
+  `TsnetAccept` over `SCM_RIGHTS`, and upstream closes its own copy right after
+  sending. Until the receiver has it, only the message holds that descriptor.
+  On Darwin such a connection can arrive shut down: Swift accepts it but reads
+  EOF, or waits for data that never comes. The likely cause is the kernel's
+  search for unreachable descriptors, which runs when a socket closes while any
+  descriptor is in flight. It is rare at normal priority and common at
+  background priority, and it made upstream's `TestGetRemoteAddr` flaky. The
+  patch keeps our copy open until `TsnetAccept` has received its own; each
+  record now starts with a transfer ID that says which copy to close. Closing
+  the listener closes the copies nobody received.
+  `TestAcceptWhileDescriptorsAreCollected` fails without the fix.
 - `libtailscale-peer-notifications.patch` exposes the upstream `peerChanges`
   and `noNetMap` watch options to Swift. Truffle subscribes to peer deltas
   and refreshes LocalAPI status on each notification. This keeps discovery
@@ -67,6 +80,7 @@ versions embedded in the resulting framework binaries.
 | Input file | SHA-256 |
 | --- | --- |
 | `libtailscale-conn-cleanup.patch` | `4b473188ad1c7149769b97d19347812802cf07d7a62f98e145b6cb99f2308ace` |
+| `libtailscale-accept-handoff.patch` | `a9a793fc96a0ad7b52389a99609ab3feebfe7ee53ca4541a79cd5e56c292b980` |
 | `libtailscale-peer-notifications.patch` | `23be455e4c2b1637a276c5574d5e976d1c2c1f23ac5e21418e9b6f2db8fe96bf` |
 | `libtailscale-ipn-stream-recovery.patch` | `9bc20231b7e8dc81e0a09ddd178e7a6b45396882663ba57d42a0c3bb89c0bb22` |
 | `libtailscale-client-log-upload.patch` | `39cb8f97c6d269a1832c85178a6f5a0f57fd23a479cb6497f44029549b775bfe` |
